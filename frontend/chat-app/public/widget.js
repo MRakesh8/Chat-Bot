@@ -755,6 +755,49 @@
         margin-left: 2px;
       }
 
+      .nova-rich-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        color: #93c5fd;
+        background: rgba(59, 130, 246, 0.14);
+        border: 1px solid rgba(59, 130, 246, 0.28);
+        border-radius: 6px;
+        padding: 2px 7px;
+        margin: 1px 2px;
+        text-decoration: none;
+        font-weight: 500;
+        font-size: 0.92em;
+        line-height: 1.35;
+        max-width: 100%;
+        word-break: break-word;
+        vertical-align: middle;
+        transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      }
+      .nova-rich-link:hover {
+        background: rgba(59, 130, 246, 0.24);
+        border-color: rgba(147, 197, 253, 0.5);
+        color: #bfdbfe;
+        text-decoration: underline;
+      }
+      .nova-rich-link:focus-visible {
+        outline: 2px solid var(--primary);
+        outline-offset: 2px;
+      }
+      .nova-rich-link-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        width: 14px;
+        height: 14px;
+      }
+      .nova-rich-link-icon svg {
+        width: 14px;
+        height: 14px;
+        display: block;
+      }
+
       ${config.customCss || ''}
     `;
   }
@@ -808,20 +851,207 @@
     scrollToBottom();
   }
 
-  function formatMessageText(text) {
-    if (!text) return "";
-    let escaped = text
+  function escapeHtmlText(str) {
+    return String(str || "")
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#039;");
-      
+  }
+
+  function getPlatformIconSvg(platform) {
+    switch (platform) {
+      case "instagram":
+        return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5" ry="5"/><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"/><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"/></svg>';
+      case "facebook":
+        return '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z"/></svg>';
+      case "youtube":
+        return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22.54 6.42a2.78 2.78 0 0 0-1.94-2C18.88 4 12 4 12 4s-6.88 0-8.6.46a2.78 2.78 0 0 0-1.94 2A29 29 0 0 0 1 11.75a29 29 0 0 0 .46 5.33A2.78 2.78 0 0 0 3.4 19c1.72.46 8.6.46 8.6.46s6.88 0 8.6-.46a2.78 2.78 0 0 0 1.94-2 29 29 0 0 0 .46-5.25 29 29 0 0 0-.46-5.33z"/><polygon points="9.75 15.02 15.5 11.75 9.75 8.48 9.75 15.02" fill="currentColor" stroke="none"/></svg>';
+      case "linkedin":
+        return '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-2-2 2 2 0 0 0-2 2v7h-4v-7a6 6 0 0 1 6-6z"/><rect x="2" y="9" width="4" height="12"/><circle cx="4" cy="4" r="2"/></svg>';
+      case "github":
+        return '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z"/></svg>';
+      case "twitter":
+        return '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>';
+      case "whatsapp":
+        return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>';
+      case "telegram":
+        return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>';
+      case "tiktok":
+        return '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1-.1z"/></svg>';
+      case "email":
+        return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>';
+      case "phone":
+        return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>';
+      default:
+        return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
+    }
+  }
+
+  function hostMatchesDomain(hostname, domain) {
+    return hostname === domain || hostname.endsWith("." + domain);
+  }
+
+  function detectPlatformFromUrl(parsedUrl) {
+    const host = (parsedUrl.hostname || "").toLowerCase();
+    const path = (parsedUrl.pathname || "").toLowerCase();
+
+    if (hostMatchesDomain(host, "instagram.com") || hostMatchesDomain(host, "instagr.am")) {
+      return { platform: "instagram", defaultLabel: "Instagram Profile" };
+    }
+    if (hostMatchesDomain(host, "facebook.com") || hostMatchesDomain(host, "fb.com") || hostMatchesDomain(host, "fb.me")) {
+      return { platform: "facebook", defaultLabel: "Facebook Page" };
+    }
+    if (hostMatchesDomain(host, "youtube.com") || hostMatchesDomain(host, "youtu.be")) {
+      const isVideo = hostMatchesDomain(host, "youtu.be") || path.startsWith("/watch") || path.startsWith("/shorts");
+      return { platform: "youtube", defaultLabel: isVideo ? "YouTube Video" : "YouTube Channel" };
+    }
+    if (hostMatchesDomain(host, "linkedin.com")) {
+      return { platform: "linkedin", defaultLabel: "LinkedIn Profile" };
+    }
+    if (hostMatchesDomain(host, "github.com")) {
+      const segments = path.split("/").filter(Boolean);
+      return { platform: "github", defaultLabel: segments.length >= 2 ? "GitHub Repository" : "GitHub Profile" };
+    }
+    if (hostMatchesDomain(host, "x.com") || hostMatchesDomain(host, "twitter.com")) {
+      return { platform: "twitter", defaultLabel: "X (Twitter) Profile" };
+    }
+    if (hostMatchesDomain(host, "wa.me") || hostMatchesDomain(host, "whatsapp.com")) {
+      return { platform: "whatsapp", defaultLabel: "WhatsApp Chat" };
+    }
+    if (hostMatchesDomain(host, "t.me") || hostMatchesDomain(host, "telegram.me") || hostMatchesDomain(host, "telegram.org")) {
+      return { platform: "telegram", defaultLabel: "Telegram" };
+    }
+    if (hostMatchesDomain(host, "tiktok.com")) {
+      return { platform: "tiktok", defaultLabel: "TikTok Profile" };
+    }
+    return { platform: "website", defaultLabel: host.replace(/^www\./, "") || "Website" };
+  }
+
+  function validateAndBuildSafeAnchor(rawHref, customLabel) {
+    if (!rawHref || typeof rawHref !== "string") return null;
+    const trimmed = rawHref.trim();
+    if (!trimmed) return null;
+
+    // Reject dangerous schemes explicitly
+    if (/^(javascript|data|file|vbscript|blob):/i.test(trimmed)) {
+      return null;
+    }
+
+    if (/^mailto:/i.test(trimmed)) {
+      const addr = trimmed.slice(7).split("?")[0].trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr)) return null;
+      const label = customLabel && customLabel.trim() ? customLabel.trim() : addr;
+      return `<a class="nova-rich-link" href="${escapeHtmlText("mailto:" + addr)}"><span class="nova-rich-link-icon">${getPlatformIconSvg("email")}</span><span>${escapeHtmlText(label)}</span></a>`;
+    }
+
+    if (/^tel:/i.test(trimmed)) {
+      const num = trimmed.slice(4).trim();
+      const digits = num.replace(/[^\d]/g, "");
+      if (digits.length < 7 || digits.length > 15) return null;
+      const label = customLabel && customLabel.trim() ? customLabel.trim() : num;
+      return `<a class="nova-rich-link" href="${escapeHtmlText("tel:" + num)}"><span class="nova-rich-link-icon">${getPlatformIconSvg("phone")}</span><span>${escapeHtmlText(label)}</span></a>`;
+    }
+
+    let parsed;
+    try {
+      parsed = new URL(trimmed);
+    } catch (_) {
+      return null;
+    }
+
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return null;
+    }
+    if (!parsed.hostname || !parsed.hostname.includes(".")) {
+      // Allow localhost only if explicit http://localhost
+      if (parsed.hostname !== "localhost") return null;
+    }
+
+    const info = detectPlatformFromUrl(parsed);
+    const label = customLabel && customLabel.trim() ? customLabel.trim() : info.defaultLabel;
+    const safeHref = escapeHtmlText(parsed.toString());
+    return `<a class="nova-rich-link" href="${safeHref}" target="_blank" rel="noopener noreferrer"><span class="nova-rich-link-icon">${getPlatformIconSvg(info.platform)}</span><span>${escapeHtmlText(label)}</span></a>`;
+  }
+
+  function formatMessageText(text, isFinal) {
+    if (!text) return "";
+    const finalRender = isFinal !== false;
+    let working = String(text);
+
+    // During streaming, hold back a trailing incomplete URL or incomplete markdown link
+    // so partial chunks are never turned into broken anchors.
+    let trailingIncomplete = "";
+    if (!finalRender) {
+      const incompleteMd = working.match(/\[[^\]]*\]\([^)]*$/);
+      const incompleteUrl = working.match(/https?:\/\/[^\s<>"']*$/i);
+      if (incompleteMd) {
+        trailingIncomplete = incompleteMd[0];
+        working = working.slice(0, working.length - trailingIncomplete.length);
+      } else if (incompleteUrl) {
+        trailingIncomplete = incompleteUrl[0];
+        working = working.slice(0, working.length - trailingIncomplete.length);
+      }
+    }
+
+    const tokens = [];
+    const stash = (html) => {
+      const idx = tokens.length;
+      tokens.push(html);
+      return `\u0000NOVALINK_${idx}\u0000`;
+    };
+
+    // 0. Protect redacted privacy placeholders from ever being linkified
+    working = working.replace(/\[(?:[^\]]*(?:withheld|redacted)[^\]]*)\]/gi, (m) => stash(escapeHtmlText(m)));
+
+    // 1. Markdown links: [label](url)
+    working = working.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (full, label, url) => {
+      const anchor = validateAndBuildSafeAnchor(url, label);
+      return anchor ? stash(anchor) : escapeHtmlText(full);
+    });
+
+    // 2. Bare HTTP/HTTPS URLs
+    working = working.replace(/https?:\/\/[^\s<>"'\u0000]+/gi, (rawUrl) => {
+      let cleanUrl = rawUrl;
+      let trailing = "";
+      while (/[.,;:!?)]$/.test(cleanUrl)) {
+        if (cleanUrl.endsWith(")") && (cleanUrl.match(/\(/g) || []).length >= (cleanUrl.match(/\)/g) || []).length) {
+          break;
+        }
+        trailing = cleanUrl.slice(-1) + trailing;
+        cleanUrl = cleanUrl.slice(0, -1);
+      }
+      const anchor = validateAndBuildSafeAnchor(cleanUrl, null);
+      return anchor ? stash(anchor) + trailing : rawUrl;
+    });
+
+    // 3. Bare email addresses
+    working = working.replace(/\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/g, (email) => {
+      const anchor = validateAndBuildSafeAnchor("mailto:" + email, email);
+      return anchor ? stash(anchor) : email;
+    });
+
+    // 4. Bare phone numbers (international or formatted, >= 8 digits, not inside tokens)
+    working = working.replace(/(?:^|[\s:(])(\+?\d[\d\s\-().]{6,16}\d)(?=$|[\s.,;:!?)])/g, (full, num) => {
+      const digits = num.replace(/[^\d]/g, "");
+      if (digits.length < 8 || digits.length > 15) return full;
+      const prefix = full.slice(0, full.length - num.length);
+      const cleanTel = num.replace(/[\s().-]+/g, (m) => (m === "-" ? "-" : "")).replace(/^00/, "+");
+      const anchor = validateAndBuildSafeAnchor("tel:" + cleanTel, num.trim());
+      return anchor ? prefix + stash(anchor) : full;
+    });
+
+    let escaped = escapeHtmlText(working + trailingIncomplete);
     escaped = escaped.replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>");
     escaped = escaped.replace(/^\*\s+(.*?)$/gm, "&bull; $1");
     escaped = escaped.replace(/\n/g, "<br>");
+
+    // Restore safe link HTML tokens
+    escaped = escaped.replace(/\u0000NOVALINK_(\d+)\u0000/g, (_, idx) => tokens[Number(idx)] || "");
     return escaped;
   }
+  window.__novaFormatMessageText = formatMessageText;
 
   function render() {
     mountContainer();
@@ -1292,7 +1522,7 @@
                 chunkCount++;
                 botResponse += data.content;
                 const targetDiv = ensureBotMsgDiv();
-                targetDiv.innerHTML = formatMessageText(botResponse);
+                targetDiv.innerHTML = formatMessageText(botResponse, false);
                 scrollToBottom();
               }
               if (data.action) {
@@ -1407,6 +1637,9 @@
             const fallbackDiv = ensureBotMsgDiv();
             fallbackDiv.textContent = streamErrorMsg || "Sorry, I received an empty response.";
           } else if (botResponse && mySeq === activeRequestSeq) {
+            if (botMsgDiv) {
+              botMsgDiv.innerHTML = formatMessageText(botResponse, true);
+            }
             chatHistory.push({ role: 'assistant', content: botResponse });
             saveHistory(chatHistory);
             

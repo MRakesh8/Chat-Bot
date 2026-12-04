@@ -73,8 +73,7 @@ export class BrowserSessionManager {
           "--disable-accelerated-2d-canvas",
           "--disable-gpu",
           "--no-first-run",
-          "--no-zygote",
-          "--single-process",
+          ...(process.platform === "linux" ? ["--no-zygote"] : []),
         ],
       });
 
