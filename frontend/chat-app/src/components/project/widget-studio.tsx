@@ -971,42 +971,63 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
 
                     <div className="space-y-4">
                       <div>
-                        <label className="text-sm font-medium">Human Support Links (Handoff)</label>
-                        <p className="text-xs text-muted-foreground">Direct contact channels provided when a user requests human support</p>
+                        <label className="text-sm font-medium">Public Business Contact Details (Widget Handoff)</label>
+                        <p className="text-xs text-muted-foreground">
+                          Only approved public contact channels are shared with website visitors. Private administrative numbers are never exposed publicly.
+                        </p>
                       </div>
-                      <div className="grid grid-cols-2 gap-3">
-                        <div className="space-y-1">
-                          <label className="text-xs text-muted-foreground">WhatsApp Number</label>
-                          <Input 
-                            value={formData.humanHandoffLinks?.whatsapp || ""}
-                            onChange={(e) => setFormData({ ...formData, humanHandoffLinks: { ...formData.humanHandoffLinks, whatsapp: e.target.value } })}
-                            placeholder="+1234567890"
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label className="text-xs text-muted-foreground">Telegram Username</label>
-                          <Input 
-                            value={formData.humanHandoffLinks?.telegram || ""}
-                            onChange={(e) => setFormData({ ...formData, humanHandoffLinks: { ...formData.humanHandoffLinks, telegram: e.target.value } })}
-                            placeholder="@support"
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label className="text-xs text-muted-foreground">Support Email</label>
-                          <Input 
-                            value={formData.humanHandoffLinks?.email || ""}
-                            onChange={(e) => setFormData({ ...formData, humanHandoffLinks: { ...formData.humanHandoffLinks, email: e.target.value } })}
-                            placeholder="help@example.com"
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label className="text-xs text-muted-foreground">Phone Number</label>
-                          <Input 
-                            value={formData.humanHandoffLinks?.phone || ""}
-                            onChange={(e) => setFormData({ ...formData, humanHandoffLinks: { ...formData.humanHandoffLinks, phone: e.target.value } })}
-                            placeholder="+1234567890"
-                          />
-                        </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {(
+                          [
+                            { key: "whatsapp", label: "WhatsApp Number", placeholder: "+1234567890" },
+                            { key: "telegram", label: "Telegram Username", placeholder: "@support" },
+                            { key: "email", label: "Support Email", placeholder: "help@example.com" },
+                            { key: "phone", label: "Phone Number", placeholder: "+1234567890" },
+                            { key: "address", label: "Business Address", placeholder: "123 Main St, Suite 100" },
+                          ] as const
+                        ).map(({ key, label, placeholder }) => {
+                          const policyMap = (formData.appearance?.contactSharingPolicy || formData.contactSharingPolicy || {}) as Record<string, string>;
+                          const currentMode = policyMap[key] || "follow_prompt";
+                          return (
+                            <div key={key} className="space-y-1.5 p-2.5 rounded-md border border-border/60 bg-muted/20">
+                              <div className="flex items-center justify-between gap-2">
+                                <label className="text-xs font-medium text-muted-foreground">{label}</label>
+                                <select
+                                  aria-label={`${label} sharing policy`}
+                                  value={currentMode}
+                                  onChange={(e) =>
+                                    setFormData({
+                                      ...formData,
+                                      appearance: {
+                                        ...(formData.appearance || {}),
+                                        contactSharingPolicy: {
+                                          ...policyMap,
+                                          [key]: e.target.value,
+                                        },
+                                      },
+                                    })
+                                  }
+                                  className="text-[11px] bg-background border border-border rounded px-1.5 py-0.5 text-foreground"
+                                >
+                                  <option value="follow_prompt">Follow System Prompt</option>
+                                  <option value="on_request">Only When Visitor Asks</option>
+                                  <option value="always">Always Share</option>
+                                  <option value="never">Never Share (Private)</option>
+                                </select>
+                              </div>
+                              <Input
+                                value={formData.humanHandoffLinks?.[key] || ""}
+                                onChange={(e) =>
+                                  setFormData({
+                                    ...formData,
+                                    humanHandoffLinks: { ...formData.humanHandoffLinks, [key]: e.target.value },
+                                  })
+                                }
+                                placeholder={placeholder}
+                              />
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
 

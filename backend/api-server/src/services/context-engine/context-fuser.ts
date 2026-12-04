@@ -94,7 +94,7 @@ export class ContextFuser {
           userId,
           customerId,
           query: augmentedQuery,
-          limit: 4,
+          limit: 6,
           signal,
           embeddingApiKey,
           widgetOnly,

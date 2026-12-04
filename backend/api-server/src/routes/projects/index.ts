@@ -17,6 +17,12 @@ import { checkProjectEntitlement, logAdminBypassIfNecessary, resolveAuthorizedPr
 import { isDemoProjectId, isDemoShareToken, getDemoProjectMeta, getDemoKnowledgeSources, getDemoKnowledgeChunks, getDemoDashboardData, getDemoWidgetSettings, getDemoVisitorConversations, getDemoVisitorConversationDetail } from "../../services/demo-project";
 import { authorizeMembership } from "../../middlewares/authorizeMembership";
 import { UniversalRouterService } from "../../services/ai-router";
+import { resolveEffectiveContactPolicy, buildTrustedContactPolicyPrompt } from "../../services/contact-policy";
+import { activityBus, emitActivityEvent } from "../../services/activity";
+import { recordProjectAnalyticsEvent } from "../../services/analytics-recorder";
+import { processAndSaveLead } from "../../services/lead-detection";
+import { trackUserQuestion } from "../../services/question-normalization";
+import { trackKnowledgeGap, isFallbackResponse } from "../../services/unanswered-questions";
 import { z } from "zod";
 
 const createProjectSchema = z.object({
@@ -573,8 +579,20 @@ router.post("/share/:token/conversations", async (req, res) => {
     }
     const [conv] = await db
       .insert(chatSessions)
-      .values({ title: "New Chat", projectId: project.id })
+      .values({ title: "New Chat", projectId: project.id, expiresAt: new Date(Date.now() + 30 * 60 * 1000) })
       .returning();
+    if (conv) {
+      emitActivityEvent({
+        id: `session-${conv.id}`,
+        type: "conversation_started",
+        title: "New Chat Session Started",
+        detail: "Visitor started a new chat conversation",
+        timestamp: conv.createdAt || new Date(),
+        projectId: project.id,
+        sessionId: conv.id,
+      });
+      activityBus.emitMetricsUpdate(project.id, "conversation_started");
+    }
     res.status(201).json(conv);
   } catch (err: any) {
     req.log.error({ err }, "Error creating shared conversation");
@@ -758,13 +776,84 @@ Rules:
     }
 
     const messageContent = content?.trim() ?? "";
+    const reqStart = Date.now();
 
     // Save user message
-    await db.insert(messages).values({
+    const [savedUserMsg] = await db.insert(messages).values({
       sessionId: convId as any,
       sender: "user",
       content: messageContent,
-    });
+    }).returning();
+
+    // Extend active session window for real-time active user tracking
+    await db.update(chatSessions)
+      .set({ expiresAt: new Date(Date.now() + 30 * 60 * 1000) })
+      .where(eq(chatSessions.id, convId as any));
+
+    if (savedUserMsg && messageContent) {
+      emitActivityEvent({
+        id: `msg-${savedUserMsg.id}`,
+        type: "message",
+        title: "Incoming Visitor Query",
+        detail: messageContent,
+        status: "DELIVERED",
+        timestamp: savedUserMsg.createdAt || new Date(),
+        projectId: project.id,
+        sessionId: convId,
+      });
+      processAndSaveLead({
+        projectId: project.id,
+        sessionId: convId,
+        userMessage: messageContent,
+      }).catch(() => {});
+      trackUserQuestion({
+        projectId: project.id,
+        questionText: messageContent,
+      }).catch(() => {});
+    }
+
+    const persistShareAssistantReply = async (replyText: string, hasRagMatch = true) => {
+      if (!replyText || !replyText.trim()) return;
+      const cleanReply = replyText.trim();
+      const [savedAiMsg] = await db.insert(messages).values({
+        sessionId: convId as any,
+        sender: "assistant",
+        content: cleanReply,
+      }).returning();
+
+      if (savedAiMsg) {
+        emitActivityEvent({
+          id: `ai-${savedAiMsg.id}`,
+          type: "ai_response",
+          title: "AI Assistant Response",
+          detail: cleanReply,
+          status: "DELIVERED",
+          timestamp: savedAiMsg.createdAt || new Date(),
+          projectId: project.id,
+          sessionId: convId,
+        });
+      }
+
+      await recordProjectAnalyticsEvent({
+        projectId: project.id,
+        isNewConversation: false,
+        isNewVisitor: false,
+        messageIncrement: messageContent ? 2 : 1,
+        inputChars: messageContent.length,
+        outputChars: cleanReply.length,
+        responseTimeMs: Math.max(0, Date.now() - reqStart),
+      });
+
+      if (messageContent && (isFallbackResponse(cleanReply) || !hasRagMatch)) {
+        trackKnowledgeGap({
+          projectId: project.id,
+          questionText: messageContent,
+          sessionId: convId,
+          confidence: "low",
+          reason: isFallbackResponse(cleanReply) ? "AI_FALLBACK" : "NO_RAG_MATCH",
+        }).catch(() => {});
+      }
+    };
 
     // 1. Delegate request to CoordinatorAgent -> BusinessAgent pipeline
     try {
@@ -809,11 +898,7 @@ Rules:
           res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
           res.end();
 
-          await db.insert(messages).values({
-            sessionId: convId as any,
-            sender: "assistant",
-            content: bData.response,
-          });
+          await persistShareAssistantReply(bData.response);
           return;
         }
 
@@ -827,11 +912,7 @@ Rules:
           res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
           res.end();
 
-          await db.insert(messages).values({
-            sessionId: convId as any,
-            sender: "assistant",
-            content: bData.response,
-          });
+          await persistShareAssistantReply(bData.response);
           return;
         }
 
@@ -847,11 +928,7 @@ Rules:
           res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
           res.end();
 
-          await db.insert(messages).values({
-            sessionId: convId as any,
-            sender: "assistant",
-            content: bData.response,
-          });
+          await persistShareAssistantReply(bData.response);
           return;
         }
       }
@@ -884,19 +961,16 @@ Rules:
       where: eq(projectWidgetSettings.projectId, project.id)
     });
 
-    let handoffInfo = "";
-    if (widgetSettings?.humanHandoffLinks) {
-      const links = widgetSettings.humanHandoffLinks as Record<string, string>;
-      const details = [];
-      if (links.whatsapp) details.push(`WhatsApp: ${links.whatsapp}`);
-      if (links.phone) details.push(`Phone Number: ${links.phone}`);
-      if (links.email) details.push(`Email Address: ${links.email}`);
-      if (links.telegram) details.push(`Telegram: ${links.telegram}`);
-      
-      if (details.length > 0) {
-        handoffInfo = `\n\nCONTACT DETAILS (HUMAN HANDOFF):\nIf the user asks to speak to a human, contact support, or asks for contact details (like phone number, email, or whatsapp), you MUST provide these exact details directly to them:\n${details.join("\n")}\n`;
-      }
-    }
+    const effectivePolicy = resolveEffectiveContactPolicy({
+      systemPrompt: project.systemPrompt,
+      widgetSettings,
+    });
+    const trustedContactPrompt = buildTrustedContactPolicyPrompt({
+      links: (widgetSettings?.humanHandoffLinks as Record<string, string>) || {},
+      policy: effectivePolicy,
+      userMessage: messageContent || "",
+    });
+    const handoffInfo = trustedContactPrompt ? `\n\n${trustedContactPrompt}\n` : "";
 
     const PROJECT_BRAIN_DIRECTIVE = `
 =========================================
@@ -1099,12 +1173,8 @@ KNOWLEDGE UNDERSTANDING AND ORGANIZATION RULES
       res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
       res.end();
       
-      // Save assistant message to DB
-      await db.insert(messages).values({
-        sessionId: convId as any,
-        sender: "assistant",
-        content: cachedLlmResponse,
-      });
+      // Save assistant message & record analytics
+      await persistShareAssistantReply(cachedLlmResponse, Boolean(ragContext));
       return;
     }
 
@@ -1178,7 +1248,7 @@ KNOWLEDGE UNDERSTANDING AND ORGANIZATION RULES
 
     // Save assistant message if there was a response
     if (fullResponse) {
-      await db.insert(messages).values({ sessionId: convId as any, sender: "assistant", content: fullResponse });
+      await persistShareAssistantReply(fullResponse, Boolean(ragContext));
       // Cache for 5 minutes (300 seconds)
       await llmResponseCache.set(llmPromptHash, fullResponse, 300);
     }

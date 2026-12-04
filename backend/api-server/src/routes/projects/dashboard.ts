@@ -493,35 +493,57 @@ router.get("/activity/stream", async (req: any, res: Response): Promise<any> => 
     }
 
     res.setHeader("Content-Type", "text/event-stream");
-    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
     res.setHeader("Connection", "keep-alive");
     res.setHeader("X-Accel-Buffering", "no");
+    if (typeof (res as any).flushHeaders === "function") {
+      (res as any).flushHeaders();
+    }
 
     // Initial connection event
     res.write(`data: ${JSON.stringify({ type: "connected", projectId, timestamp: new Date().toISOString() })}\n\n`);
 
     // Subscribe to real-time events for this authorized project
-    const unsubscribe = activityBus.subscribe(projectId, (event: ActivityItem) => {
+    const unsubscribeActivity = activityBus.subscribe(projectId, (event: ActivityItem) => {
       try {
-        res.write(`data: ${JSON.stringify(event)}\n\n`);
+        if (!res.writableEnded) {
+          res.write(`data: ${JSON.stringify(event)}\n\n`);
+        }
       } catch (err) {
         // Response stream might be ending
       }
     });
 
+    const unsubscribeMetrics = activityBus.subscribeMetrics(projectId, (payload) => {
+      try {
+        if (!res.writableEnded) {
+          res.write(`data: ${JSON.stringify({ type: "metrics_invalidate", ...payload })}\n\n`);
+        }
+      } catch {}
+    });
+
     // 15-second keepalive ping to maintain connection through firewalls/proxies
     const keepaliveInterval = setInterval(() => {
       try {
-        res.write(`: keepalive\n\n`);
+        if (!res.writableEnded) {
+          res.write(`: keepalive\n\n`);
+        }
       } catch (err) {
         clearInterval(keepaliveInterval);
       }
     }, 15000);
 
-    req.on("close", () => {
+    let cleanedUp = false;
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
       clearInterval(keepaliveInterval);
-      unsubscribe();
-    });
+      unsubscribeActivity();
+      unsubscribeMetrics();
+    };
+
+    res.on("close", cleanup);
+    req.on("close", cleanup);
   } catch (error: any) {
     req.log.error({ error, projectId }, "Error opening activity stream");
     return res.status(500).json({ error: "Failed to establish activity stream" });

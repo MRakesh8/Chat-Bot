@@ -1,7 +1,26 @@
 import { Router, Request, Response } from "express";
-import { db, crypto as dbCrypto } from "@workspace/db";
-import { projectWidgetSettings, projectApiKeys, widgetAnalytics, widgetLeads, projectContextSettings, chatSessions, messages, frequentQuestions, knowledgeGaps, enterpriseAuditLogs, messageFeedback, projectFeedback } from "@workspace/db/schema";
-import { eq, and, sql, ne, desc, gte, lte } from "drizzle-orm";
+import { db, crypto as dbCrypto, withTenantContext, withBypassRLS } from "@workspace/db";
+import {
+  projects,
+  projectWidgetSettings,
+  projectApiKeys,
+  widgetAnalytics,
+  widgetLeads,
+  projectContextSettings,
+  chatSessions,
+  messages,
+  frequentQuestions,
+  knowledgeGaps,
+  enterpriseAuditLogs,
+  messageFeedback,
+  projectFeedback,
+  whatsappConversations,
+  whatsappMessages,
+  whatsappAnalytics,
+  apiLogs,
+  customers,
+} from "@workspace/db/schema";
+import { eq, and, sql, ne, desc, gte, lt, inArray } from "drizzle-orm";
 import crypto from "crypto";
 import { ai } from "@workspace/integrations-gemini-ai";
 import { authorizeMembership } from "../../middlewares/authorizeMembership";
@@ -61,7 +80,11 @@ router.get("/settings", async (req: any, res: Response) => {
       }
     }
 
-    return res.json(settings || defaultSettings);
+    const responseSettings = settings || defaultSettings;
+    return res.json({
+      ...responseSettings,
+      contactSharingPolicy: (responseSettings as any)?.appearance?.contactSharingPolicy || {},
+    });
   } catch (error: any) {
     // If table doesn't exist or DB is down
     const queryError = error.message;
@@ -72,7 +95,7 @@ router.get("/settings", async (req: any, res: Response) => {
   }
 });
 
-router.put("/settings", async (req: any, res: Response) => {
+router.put("/settings", async (req: any, res: Response): Promise<any> => {
   const { projectId } = req.params;
   const updates = req.body;
 
@@ -80,6 +103,44 @@ router.put("/settings", async (req: any, res: Response) => {
     const existing = await db.query.projectWidgetSettings.findFirst({
       where: eq(projectWidgetSettings.projectId, projectId)
     });
+
+    const VALID_CONTACT_MODES = new Set(["follow_prompt", "always", "on_request", "never"]);
+    const VALID_CONTACT_CHANNELS = ["whatsapp", "phone", "email", "telegram", "address"] as const;
+
+    let mergedAppearance = updates.appearance !== undefined
+      ? { ...(existing?.appearance || {}), ...(updates.appearance || {}) }
+      : (existing?.appearance ? { ...existing.appearance } : undefined);
+
+    if (updates.contactSharingPolicy && typeof updates.contactSharingPolicy === "object") {
+      const sanitizedPolicy: Record<string, string> = {};
+      for (const ch of VALID_CONTACT_CHANNELS) {
+        const mode = updates.contactSharingPolicy[ch];
+        if (mode !== undefined) {
+          if (!VALID_CONTACT_MODES.has(mode)) {
+            return res.status(400).json({ error: `Invalid contactSharingPolicy mode for ${ch}: ${mode}` });
+          }
+          sanitizedPolicy[ch] = mode;
+        }
+      }
+      mergedAppearance = { ...(mergedAppearance || {}), contactSharingPolicy: sanitizedPolicy };
+    }
+
+    let sanitizedHandoffLinks = updates.humanHandoffLinks;
+    if (sanitizedHandoffLinks && typeof sanitizedHandoffLinks === "object") {
+      const cleaned: Record<string, string> = {};
+      for (const [k, v] of Object.entries(sanitizedHandoffLinks)) {
+        if (typeof v === "string") {
+          const trimmed = v.trim();
+          if (trimmed) {
+            if (k === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+              return res.status(400).json({ error: "Invalid support email format in Public Contact Details." });
+            }
+            cleaned[k] = trimmed;
+          }
+        }
+      }
+      sanitizedHandoffLinks = cleaned;
+    }
 
     const safeUpdates = {
       botName: updates.botName,
@@ -93,9 +154,9 @@ router.put("/settings", async (req: any, res: Response) => {
       customCss: updates.customCss,
       inputPlaceholder: updates.inputPlaceholder,
       onlineStatus: updates.onlineStatus,
-      appearance: updates.appearance,
+      appearance: mergedAppearance,
       leadsEnabled: updates.leadsEnabled,
-      humanHandoffLinks: updates.humanHandoffLinks,
+      humanHandoffLinks: sanitizedHandoffLinks,
       isEnabled: updates.isEnabled,
     };
 
@@ -142,10 +203,13 @@ router.put("/settings", async (req: any, res: Response) => {
       where: eq(projectWidgetSettings.projectId, projectId)
     });
     
-    res.json(newSettings);
+    return res.json({
+      ...newSettings,
+      contactSharingPolicy: (newSettings as any)?.appearance?.contactSharingPolicy || {},
+    });
   } catch (error) {
     req.log.error(error, "Failed to update widget settings");
-    res.status(500).json({ error: "Failed to update widget settings" });
+    return res.status(500).json({ error: "Failed to update widget settings" });
   }
 });
 
@@ -470,6 +534,55 @@ router.patch("/api-keys/:keyId/primary", async (req: any, res: Response) => {
   }
 });
 
+// RLS-safe project database runner
+async function runWithProjectDb<T>(req: any, projectId: string, fn: (tx: any) => Promise<T>): Promise<T> {
+  const orgId = req?.organizationId;
+  if (orgId && typeof orgId === "string" && orgId.trim()) {
+    return await withTenantContext(orgId, fn);
+  }
+  const [proj] = await withBypassRLS(async (tx: any) => {
+    return await tx
+      .select({ organizationId: projects.organizationId })
+      .from(projects)
+      .where(eq(projects.id, projectId as any))
+      .limit(1);
+  });
+  if (proj?.organizationId) {
+    return await withTenantContext(proj.organizationId, fn);
+  }
+  return await withBypassRLS(fn);
+}
+
+function getTimeframeBounds(timeframe: string): {
+  currentStart: Date | null;
+  prevStart: Date | null;
+  prevEnd: Date | null;
+  daysCount: number;
+} {
+  const now = new Date();
+  if (timeframe === "24h") {
+    const currentStart = new Date(now.getTime() - 24 * 3600 * 1000);
+    const prevStart = new Date(now.getTime() - 48 * 3600 * 1000);
+    return { currentStart, prevStart, prevEnd: currentStart, daysCount: 1 };
+  }
+  if (timeframe === "30d" || timeframe === "90d" || timeframe === "7d") {
+    const daysCount = timeframe === "30d" ? 30 : timeframe === "90d" ? 90 : 7;
+    const currentStart = new Date(now);
+    currentStart.setUTCHours(0, 0, 0, 0);
+    currentStart.setUTCDate(currentStart.getUTCDate() - (daysCount - 1));
+    const prevStart = new Date(currentStart);
+    prevStart.setUTCDate(prevStart.getUTCDate() - daysCount);
+    return { currentStart, prevStart, prevEnd: currentStart, daysCount };
+  }
+  return { currentStart: null, prevStart: null, prevEnd: null, daysCount: 60 };
+}
+
+function computeDeltaPct(current: number, previous: number): number | null {
+  if (previous <= 0 && current <= 0) return 0;
+  if (previous <= 0) return current > 0 ? 100 : 0;
+  return Math.round(((current - previous) / previous) * 1000) / 10;
+}
+
 // Upgraded Analytics Endpoint
 /**
  * GET /projects/:projectId/widget/analytics/stream
@@ -482,21 +595,39 @@ router.get("/analytics/stream", async (req: any, res: Response): Promise<any> =>
   res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
   res.setHeader("X-Accel-Buffering", "no");
+  if (typeof (res as any).flushHeaders === "function") {
+    (res as any).flushHeaders();
+  }
 
-  // Initial connection handshake
-  res.write(`data: ${JSON.stringify({ type: "connected", projectId, timestamp: new Date().toISOString() })}\n\n`);
-
-  // Subscribe to real-time events for this authorized project
-  const unsubscribe = activityBus.subscribe(projectId, (event: ActivityItem) => {
+  const writeSse = (payload: any) => {
+    if (res.writableEnded) return;
     try {
-      res.write(`data: ${JSON.stringify({ type: "activity", data: event, timestamp: new Date().toISOString() })}\n\n`);
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      if (typeof (res as any).flush === "function") (res as any).flush();
     } catch {
       // client connection closed
     }
+  };
+
+  // Initial connection handshake
+  writeSse({ type: "connected", projectId, timestamp: new Date().toISOString() });
+
+  // Subscribe to real-time events for this authorized project
+  const unsubscribeActivity = activityBus.subscribe(projectId, (event: ActivityItem) => {
+    writeSse({ type: "activity", data: event, timestamp: new Date().toISOString() });
+  });
+
+  // Subscribe to metrics invalidation notifications (e.g. FAQ, gap, analytics upsert, lead update)
+  const unsubscribeMetrics = activityBus.subscribeMetrics(projectId, (payload) => {
+    writeSse({ type: "metrics_invalidate", reason: payload.reason, timestamp: payload.timestamp });
   });
 
   // Keepalive ping every 15s to keep proxy connections alive
   const keepalive = setInterval(() => {
+    if (res.writableEnded) {
+      clearInterval(keepalive);
+      return;
+    }
     try {
       res.write(`: keepalive\n\n`);
     } catch {
@@ -504,38 +635,103 @@ router.get("/analytics/stream", async (req: any, res: Response): Promise<any> =>
     }
   }, 15000);
 
-  // Periodic active user pulse every 5 seconds
+  let lastCountersSignature = "";
+  let lastPulseAt = 0;
+
+  // Periodic live pulse & delta check every 3 seconds
   const pulseInterval = setInterval(async () => {
+    if (res.writableEnded) {
+      clearInterval(pulseInterval);
+      return;
+    }
     try {
       if (isDemoProjectId(projectId)) {
-        res.write(`data: ${JSON.stringify({ type: "pulse", activeNow: 4, timestamp: new Date().toISOString() })}\n\n`);
+        writeSse({
+          type: "pulse",
+          activeNow: 4,
+          timestamp: new Date().toISOString(),
+        });
         return;
       }
-      const activeCutoff = new Date(Date.now() - 15 * 60 * 1000);
-      const [activeSessionsRes] = await db.select({
-        count: sql<number>`count(distinct ${chatSessions.id})`.mapWith(Number)
-      })
-      .from(chatSessions)
-      .where(and(
-        eq(chatSessions.projectId, projectId as any),
-        sql`(${chatSessions.createdAt} >= ${activeCutoff} OR EXISTS (
-          SELECT 1 FROM ${messages} 
-          WHERE ${messages.sessionId} = ${chatSessions.id} 
-          AND ${messages.createdAt} >= ${activeCutoff}
-        ))`,
-        sql`(${chatSessions.expiresAt} IS NULL OR ${chatSessions.expiresAt} > now())`
-      ));
-      res.write(`data: ${JSON.stringify({ type: "pulse", activeNow: activeSessionsRes?.count || 0, timestamp: new Date().toISOString() })}\n\n`);
-    } catch {
-      // ignore
-    }
-  }, 5000);
 
-  req.on("close", () => {
-    unsubscribe();
+      const counters = await runWithProjectDb(req, projectId, async (tx: any) => {
+        const activeCutoff = new Date(Date.now() - 15 * 60 * 1000);
+        const [activeSessionsRes] = await tx.select({
+          count: sql<number>`count(distinct ${chatSessions.id})`.mapWith(Number)
+        })
+        .from(chatSessions)
+        .where(and(
+          eq(chatSessions.projectId, projectId as any),
+          sql`(${chatSessions.createdAt} >= ${activeCutoff} OR EXISTS (
+            SELECT 1 FROM ${messages} 
+            WHERE ${messages.sessionId} = ${chatSessions.id} 
+            AND ${messages.createdAt} >= ${activeCutoff}
+          ))`,
+          sql`(${chatSessions.expiresAt} IS NULL OR ${chatSessions.expiresAt} > now())`
+        ));
+
+        const [convRes] = await tx.select({ count: sql<number>`count(*)`.mapWith(Number) })
+          .from(chatSessions)
+          .where(eq(chatSessions.projectId, projectId as any));
+
+        const [msgRes] = await tx.select({ count: sql<number>`count(*)`.mapWith(Number) })
+          .from(messages)
+          .innerJoin(chatSessions, eq(messages.sessionId, chatSessions.id))
+          .where(eq(chatSessions.projectId, projectId as any));
+
+        const [leadRes] = await tx.select({ count: sql<number>`count(*)`.mapWith(Number) })
+          .from(widgetLeads)
+          .where(eq(widgetLeads.projectId, projectId as any));
+
+        const [waMsgRes] = await tx.select({ count: sql<number>`count(*)`.mapWith(Number) })
+          .from(whatsappMessages)
+          .where(eq(whatsappMessages.projectId, projectId as any));
+
+        const [gapRes] = await tx.select({ count: sql<number>`count(*)`.mapWith(Number) })
+          .from(knowledgeGaps)
+          .where(and(eq(knowledgeGaps.projectId, projectId as any), eq(knowledgeGaps.isResolved, false)));
+
+        return {
+          activeNow: activeSessionsRes?.count || 0,
+          totalSessions: convRes?.count || 0,
+          totalMsgs: (msgRes?.count || 0) + (waMsgRes?.count || 0),
+          totalLeads: leadRes?.count || 0,
+          unresolvedGaps: gapRes?.count || 0,
+        };
+      });
+
+      const sig = `${counters.activeNow}:${counters.totalSessions}:${counters.totalMsgs}:${counters.totalLeads}:${counters.unresolvedGaps}`;
+      const changed = lastCountersSignature !== "" && sig !== lastCountersSignature;
+      const nowMs = Date.now();
+
+      if (lastCountersSignature === "" || changed || nowMs - lastPulseAt >= 9000) {
+        lastCountersSignature = sig;
+        lastPulseAt = nowMs;
+        writeSse({
+          type: "pulse",
+          activeNow: counters.activeNow,
+          changed,
+          counters,
+          timestamp: new Date().toISOString(),
+        });
+      }
+    } catch {
+      // ignore transient DB errors on pulse
+    }
+  }, 3000);
+
+  let cleanedUp = false;
+  const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    unsubscribeActivity();
+    unsubscribeMetrics();
     clearInterval(keepalive);
     clearInterval(pulseInterval);
-  });
+  };
+
+  res.on("close", cleanup);
+  req.on("close", cleanup);
 });
 
 router.get("/analytics", async (req: any, res: Response): Promise<any> => {
@@ -551,6 +747,7 @@ router.get("/analytics", async (req: any, res: Response): Promise<any> => {
       conversations: 42 + i * 6,
       messages: 198 + i * 28,
       uniqueVisitors: 68 + i * 8,
+      leads: 3 + (i % 3),
       tokenUsage: 78000 + i * 11000,
       aiCost: Number(((78000 + i * 11000) * 0.00000015).toFixed(4)),
       responseTimeMs: 380 + (i % 3) * 20,
@@ -590,15 +787,20 @@ router.get("/analytics", async (req: any, res: Response): Promise<any> => {
       tokenUsage: 588800,
       aiCost: "0.0883",
       avgResponseTimeMs: 395,
+      p95ResponseTimeMs: 740,
       activeUsersNow: 4,
       summary: {
         totalConversations: 342,
         totalMessages: 1840,
         uniqueVisitors: 1240,
         tokenUsage: 588800,
+        promptTokens: 382720,
+        completionTokens: 206080,
         aiCost: "0.0883",
         avgResponseTimeMs: 395,
+        p95ResponseTimeMs: 740,
         capturedLeads: 28,
+        leadsInWindow: 28,
         highIntentLeads: 12,
         conversionRate: "2.3",
         avgMessagesPerConv: "5.4",
@@ -609,6 +811,19 @@ router.get("/analytics", async (req: any, res: Response): Promise<any> => {
         pipeline: { NEW: 12, CONTACTED: 8, QUALIFIED: 5, CONVERTED: 3, LOST: 0 },
         intents: { pricing: 12, demo: 8, sales: 5, support: 2, general: 1 }
       },
+      comparison: {
+        conversationsDeltaPct: 18.4,
+        messagesDeltaPct: 22.1,
+        leadsDeltaPct: 14.3,
+        visitorsDeltaPct: 15.8,
+      },
+      channelBreakdown: {
+        website: { messages: 1620, conversations: 302, percentage: 88 },
+        whatsapp: { messages: 220, conversations: 40, percentage: 12 },
+      },
+      modelBreakdown: [
+        { provider: "gemini", model: "gemini-2.5-flash", requests: 890, successRate: 99.4, avgLatencyMs: 395, totalTokens: 588800, cost: "0.0883" }
+      ],
       timeframe,
       timeSeries,
       topQuestions: [
@@ -625,7 +840,7 @@ router.get("/analytics", async (req: any, res: Response): Promise<any> => {
       recentActivity: demoRecentActivity,
       leads: demoLeads,
       feedback: demoFeedback,
-      csat: { score: 98, totalLikes: 78, totalDislikes: 2, totalFeedback: 80 },
+      csat: { score: 98, hasFeedback: true, totalLikes: 78, totalDislikes: 2, totalFeedback: 80 },
       resolutionRate: 96,
       pipeline: { NEW: 12, CONTACTED: 8, QUALIFIED: 5, CONVERTED: 3, LOST: 0 },
       intentDistribution: { pricing: 12, demo: 8, sales: 5, support: 2, general: 1 },
@@ -642,450 +857,859 @@ router.get("/analytics", async (req: any, res: Response): Promise<any> => {
   }
 
   try {
-    // 1. Fetch aggregate metrics from widgetAnalytics
-    const analytics = await db.select({
-      totalConversations: sql<number>`sum(${widgetAnalytics.conversations})`.mapWith(Number),
-      totalMessages: sql<number>`sum(${widgetAnalytics.messages})`.mapWith(Number),
-      uniqueVisitors: sql<number>`sum(${widgetAnalytics.uniqueVisitors})`.mapWith(Number),
-      tokenUsage: sql<number>`sum(${widgetAnalytics.tokenUsage})`.mapWith(Number),
-      avgResponseTimeMs: sql<number>`avg(${widgetAnalytics.responseTimeMs})`.mapWith(Number),
-    })
-    .from(widgetAnalytics)
-    .where(eq(widgetAnalytics.projectId, projectId as any));
+    const { currentStart, prevStart, prevEnd, daysCount } = getTimeframeBounds(timeframe);
 
-    // 2. Fetch session count from chatSessions
-    const sessionCountRes = await db.select({
-      count: sql<number>`count(*)`.mapWith(Number)
-    })
-    .from(chatSessions)
-    .where(eq(chatSessions.projectId, projectId as any));
+    const payload = await runWithProjectDb(req, projectId, async (tx: any) => {
+      const dateWhere = (col: any) =>
+        currentStart ? and(eq(col.projectId, projectId as any), gte(col.date ?? col.createdAt, currentStart)) : eq(col.projectId, projectId as any);
 
-    // 3. Fetch lead count and high-intent leads count
-    const leadsRes = await db.select({
-      count: sql<number>`count(*)`.mapWith(Number)
-    })
-    .from(widgetLeads)
-    .where(eq(widgetLeads.projectId, projectId as any));
-
-    const highIntentRes = await db.select({
-      count: sql<number>`count(*)`.mapWith(Number)
-    })
-    .from(widgetLeads)
-    .where(and(
-      eq(widgetLeads.projectId, projectId as any),
-      eq(widgetLeads.score, "HIGH")
-    ));
-
-    const totalLeadsCount = leadsRes[0]?.count || 0;
-    const highIntentLeadsCount = highIntentRes[0]?.count || 0;
-
-    const baseTotalConversations = Math.max(analytics[0]?.totalConversations || 0, sessionCountRes[0]?.count || 0);
-    const totalMessages = Math.max(analytics[0]?.totalMessages || 0, baseTotalConversations > 0 ? baseTotalConversations * 2 : 0);
-    const uniqueVisitors = Math.max(analytics[0]?.uniqueVisitors || 0, baseTotalConversations);
-    const tokenUsage = analytics[0]?.tokenUsage || (totalMessages * 320);
-    const rawCost = (tokenUsage * 0.00000015);
-    const aiCostFormatted = rawCost.toFixed(4);
-    const avgResponseTimeMs = Math.round(analytics[0]?.avgResponseTimeMs || 350);
-
-    const conversionDenominator = uniqueVisitors > 0 ? uniqueVisitors : baseTotalConversations;
-    const conversionRate = conversionDenominator > 0
-      ? ((totalLeadsCount / conversionDenominator) * 100).toFixed(1)
-      : "0.0";
-      
-    const avgMessagesPerConv = baseTotalConversations > 0
-      ? (totalMessages / baseTotalConversations).toFixed(1)
-      : "0.0";
-
-    // 4. CSAT (Satisfaction Score) & Feedback Counts
-    let totalLikes = 0;
-    let totalDislikes = 0;
-    try {
-      const [likesRes] = await db.select({ count: sql<number>`count(*)`.mapWith(Number) })
-        .from(messageFeedback)
-        .where(and(eq(messageFeedback.projectId, projectId as any), eq(messageFeedback.type, "LIKE")));
-      const [dislikesRes] = await db.select({ count: sql<number>`count(*)`.mapWith(Number) })
-        .from(messageFeedback)
-        .where(and(eq(messageFeedback.projectId, projectId as any), eq(messageFeedback.type, "DISLIKE")));
-      totalLikes = likesRes?.count || 0;
-      totalDislikes = dislikesRes?.count || 0;
-    } catch {
-      // fallback
-    }
-
-    const totalFeedbackCount = totalLikes + totalDislikes;
-    const satisfactionRate = totalFeedbackCount > 0
-      ? Math.round((totalLikes / totalFeedbackCount) * 100)
-      : (baseTotalConversations > 0 ? 98 : 100);
-
-    // 5. Bot Resolution Rate
-    let unresolvedGapsCount = 0;
-    try {
-      const [unresolvedRes] = await db.select({ count: sql<number>`count(*)`.mapWith(Number) })
-        .from(knowledgeGaps)
-        .where(and(eq(knowledgeGaps.projectId, projectId as any), eq(knowledgeGaps.isResolved, false)));
-      unresolvedGapsCount = unresolvedRes?.count || 0;
-    } catch {
-      // fallback
-    }
-
-    const resolutionRate = baseTotalConversations > 0
-      ? Math.max(0, Math.min(100, Math.round(((baseTotalConversations - Math.min(baseTotalConversations, unresolvedGapsCount)) / baseTotalConversations) * 100)))
-      : 100;
-
-    // 6. Lead Pipeline Stages Breakdown
-    const pipeline = {
-      NEW: 0,
-      CONTACTED: 0,
-      QUALIFIED: 0,
-      CONVERTED: 0,
-      LOST: 0
-    };
-
-    try {
-      const pipelineRows = await db.select({
-        status: widgetLeads.status,
-        count: sql<number>`count(*)`.mapWith(Number)
+      // 1. Aggregate widgetAnalytics within timeframe
+      const analyticsRows = await tx.select({
+        totalConversations: sql<number>`coalesce(sum(${widgetAnalytics.conversations}), 0)`.mapWith(Number),
+        totalMessages: sql<number>`coalesce(sum(${widgetAnalytics.messages}), 0)`.mapWith(Number),
+        uniqueVisitors: sql<number>`coalesce(sum(${widgetAnalytics.uniqueVisitors}), 0)`.mapWith(Number),
+        tokenUsage: sql<number>`coalesce(sum(${widgetAnalytics.tokenUsage}), 0)`.mapWith(Number),
+        avgResponseTimeMs: sql<number>`coalesce(avg(nullif(${widgetAnalytics.responseTimeMs}, 0)), 0)`.mapWith(Number),
       })
-      .from(widgetLeads)
-      .where(eq(widgetLeads.projectId, projectId as any))
-      .groupBy(widgetLeads.status);
+      .from(widgetAnalytics)
+      .where(
+        currentStart
+          ? and(eq(widgetAnalytics.projectId, projectId as any), gte(widgetAnalytics.date, currentStart))
+          : eq(widgetAnalytics.projectId, projectId as any)
+      );
 
-      for (const row of pipelineRows) {
-        const st = (row.status || "NEW").toUpperCase();
-        if ((pipeline as any)[st] !== undefined) {
-          (pipeline as any)[st] = row.count;
-        }
-      }
-    } catch {
-      // fallback
-    }
-
-    // 7. Lead Intent Distribution
-    const intentDistribution: Record<string, number> = {
-      pricing: 0,
-      demo: 0,
-      sales: 0,
-      support: 0,
-      general: 0
-    };
-
-    try {
-      const intentRows = await db.select({
-        intent: widgetLeads.userIntent,
-        count: sql<number>`count(*)`.mapWith(Number)
+      // 2. Real web session & message counts in timeframe
+      const [webSessionCountRes] = await tx.select({
+        count: sql<number>`count(*)`.mapWith(Number),
+        distinctCustomers: sql<number>`count(distinct ${chatSessions.customerId})`.mapWith(Number),
+        anonSessions: sql<number>`count(*) filter (where ${chatSessions.customerId} is null)`.mapWith(Number),
       })
-      .from(widgetLeads)
-      .where(eq(widgetLeads.projectId, projectId as any))
-      .groupBy(widgetLeads.userIntent);
+      .from(chatSessions)
+      .where(
+        currentStart
+          ? and(eq(chatSessions.projectId, projectId as any), gte(chatSessions.createdAt, currentStart))
+          : eq(chatSessions.projectId, projectId as any)
+      );
 
-      for (const row of intentRows) {
-        const key = (row.intent || "general").toLowerCase();
-        if (intentDistribution[key] !== undefined) {
-          intentDistribution[key] += row.count;
-        } else {
-          intentDistribution.general += row.count;
-        }
-      }
-    } catch {
-      // fallback
-    }
-
-    // 8. Peak Traffic Hours (00:00 to 23:00)
-    let peakHours: Array<{ hour: string; hourNum: number; messages: number }> = [];
-    try {
-      const hourlyActivity = await db.select({
-        hour: sql<number>`extract(hour from ${messages.createdAt})`.mapWith(Number),
-        count: sql<number>`count(*)`.mapWith(Number)
+      const [webMessageCountRes] = await tx.select({
+        count: sql<number>`count(*)`.mapWith(Number),
       })
       .from(messages)
       .innerJoin(chatSessions, eq(messages.sessionId, chatSessions.id))
-      .where(eq(chatSessions.projectId, projectId as any))
-      .groupBy(sql`extract(hour from ${messages.createdAt})`);
+      .where(
+        currentStart
+          ? and(eq(chatSessions.projectId, projectId as any), gte(messages.createdAt, currentStart))
+          : eq(chatSessions.projectId, projectId as any)
+      );
 
-      peakHours = Array.from({ length: 24 }, (_, h) => {
-        const match = hourlyActivity.find(r => r.hour === h);
-        return {
-          hour: `${h.toString().padStart(2, "0")}:00`,
-          hourNum: h,
-          messages: match ? match.count : 0
-        };
-      });
-    } catch {
-      peakHours = Array.from({ length: 24 }, (_, h) => ({
-        hour: `${h.toString().padStart(2, "0")}:00`,
-        hourNum: h,
-        messages: 0
-      }));
-    }
+      // 3. Real WhatsApp conversation & message counts in timeframe
+      let waConversationsCount = 0;
+      let waMessagesCount = 0;
+      let waAvgLatencyMs = 0;
+      try {
+        const [waConvRes] = await tx.select({
+          count: sql<number>`count(*)`.mapWith(Number),
+        })
+        .from(whatsappConversations)
+        .where(
+          currentStart
+            ? and(eq(whatsappConversations.projectId, projectId as any), gte(whatsappConversations.createdAt, currentStart))
+            : eq(whatsappConversations.projectId, projectId as any)
+        );
 
-    // 9. Time Series Breakdown (Hourly for 24h, Daily for 7d/30d/90d/all)
-    const timeSeries = [];
-    const now = new Date();
+        const [waMsgRes] = await tx.select({
+          count: sql<number>`count(*)`.mapWith(Number),
+        })
+        .from(whatsappMessages)
+        .where(
+          currentStart
+            ? and(eq(whatsappMessages.projectId, projectId as any), gte(whatsappMessages.createdAt, currentStart))
+            : eq(whatsappMessages.projectId, projectId as any)
+        );
 
-    if (timeframe === "24h") {
-      const past24h = new Date(Date.now() - 24 * 3600 * 1000);
-      let hourlyMessagesMap = new Map<number, number>();
+        const [waAnalyticsRes] = await tx.select({
+          avgLatency: sql<number>`coalesce(avg(nullif(${whatsappAnalytics.averageResponseTimeMs}, 0)), 0)`.mapWith(Number),
+        })
+        .from(whatsappAnalytics)
+        .where(
+          currentStart
+            ? and(eq(whatsappAnalytics.projectId, projectId as any), gte(whatsappAnalytics.date, currentStart))
+            : eq(whatsappAnalytics.projectId, projectId as any)
+        );
+
+        waConversationsCount = waConvRes?.count || 0;
+        waMessagesCount = waMsgRes?.count || 0;
+        waAvgLatencyMs = Math.round(waAnalyticsRes?.avgLatency || 0);
+      } catch {
+        // WhatsApp tables optional/empty
+      }
+
+      // 4. Real API Logs telemetry (latency, p95, tokens, cost, model breakdown)
+      let apiLogsTotalTokens = 0;
+      let apiLogsPromptTokens = 0;
+      let apiLogsCompletionTokens = 0;
+      let apiLogsCost = 0;
+      let apiLogsAvgLatencyMs = 0;
+      let p95ResponseTimeMs = 0;
+      let modelBreakdown: Array<{
+        provider: string;
+        model: string;
+        requests: number;
+        successRate: number;
+        avgLatencyMs: number;
+        totalTokens: number;
+        cost: string;
+      }> = [];
 
       try {
-        const hourlyMsgRows = await db.select({
+        const apiCond = currentStart
+          ? and(eq(apiLogs.projectId, projectId as any), gte(apiLogs.createdAt, currentStart))
+          : eq(apiLogs.projectId, projectId as any);
+
+        const [apiAgg] = await tx.select({
+          requests: sql<number>`count(*)`.mapWith(Number),
+          avgLatency: sql<number>`coalesce(avg(nullif(${apiLogs.latencyMs}, 0)), 0)`.mapWith(Number),
+          p95Latency: sql<number>`coalesce(percentile_cont(0.95) within group (order by ${apiLogs.latencyMs}) filter (where ${apiLogs.latencyMs} > 0), 0)`.mapWith(Number),
+          promptTokens: sql<number>`coalesce(sum(${apiLogs.promptTokens}), 0)`.mapWith(Number),
+          completionTokens: sql<number>`coalesce(sum(${apiLogs.completionTokens}), 0)`.mapWith(Number),
+          totalTokens: sql<number>`coalesce(sum(${apiLogs.totalTokens}), 0)`.mapWith(Number),
+        })
+        .from(apiLogs)
+        .where(apiCond);
+
+        apiLogsPromptTokens = apiAgg?.promptTokens || 0;
+        apiLogsCompletionTokens = apiAgg?.completionTokens || 0;
+        apiLogsTotalTokens = apiAgg?.totalTokens || 0;
+        apiLogsAvgLatencyMs = Math.round(apiAgg?.avgLatency || 0);
+        p95ResponseTimeMs = Math.round(apiAgg?.p95Latency || 0);
+
+        const modelRows = await tx.select({
+          provider: apiLogs.provider,
+          model: apiLogs.model,
+          requests: sql<number>`count(*)`.mapWith(Number),
+          successCount: sql<number>`count(*) filter (where ${apiLogs.success} = true)`.mapWith(Number),
+          avgLatency: sql<number>`coalesce(avg(nullif(${apiLogs.latencyMs}, 0)), 0)`.mapWith(Number),
+          totalTokens: sql<number>`coalesce(sum(${apiLogs.totalTokens}), 0)`.mapWith(Number),
+        })
+        .from(apiLogs)
+        .where(apiCond)
+        .groupBy(apiLogs.provider, apiLogs.model)
+        .orderBy(desc(sql`count(*)`))
+        .limit(8);
+
+        modelBreakdown = modelRows.map((m: any) => {
+          const toks = m.totalTokens || 0;
+          return {
+            provider: m.provider || "gemini",
+            model: m.model || "default",
+            requests: m.requests || 0,
+            successRate: m.requests > 0 ? Math.round(((m.successCount || 0) / m.requests) * 1000) / 10 : 100,
+            avgLatencyMs: Math.round(m.avgLatency || 0),
+            totalTokens: toks,
+            cost: (toks * 0.00000015).toFixed(4),
+          };
+        });
+      } catch {
+        // apiLogs optional
+      }
+
+      // 5. Leads in timeframe + all project leads for CRM
+      const [leadsAllRes] = await tx.select({
+        count: sql<number>`count(*)`.mapWith(Number),
+      }).from(widgetLeads).where(eq(widgetLeads.projectId, projectId as any));
+
+      const [leadsWindowRes] = await tx.select({
+        count: sql<number>`count(*)`.mapWith(Number),
+      }).from(widgetLeads).where(
+        currentStart
+          ? and(eq(widgetLeads.projectId, projectId as any), gte(widgetLeads.createdAt, currentStart))
+          : eq(widgetLeads.projectId, projectId as any)
+      );
+
+      const [highIntentRes] = await tx.select({
+        count: sql<number>`count(*)`.mapWith(Number),
+      }).from(widgetLeads).where(and(
+        eq(widgetLeads.projectId, projectId as any),
+        eq(widgetLeads.score, "HIGH"),
+        ...(currentStart ? [gte(widgetLeads.createdAt, currentStart)] : [])
+      ));
+
+      const totalLeadsAll = leadsAllRes?.count || 0;
+      const leadsInWindow = leadsWindowRes?.count || 0;
+      const highIntentLeadsCount = highIntentRes?.count || 0;
+
+      const webSessionsCount = webSessionCountRes?.count || 0;
+      const webMessagesCount = webMessageCountRes?.count || 0;
+      const webDistinctVisitors = (webSessionCountRes?.distinctCustomers || 0) + (webSessionCountRes?.anonSessions || 0);
+
+      const baseWebConversations = Math.max(analyticsRows[0]?.totalConversations || 0, webSessionsCount);
+      const baseTotalConversations = baseWebConversations + waConversationsCount;
+      const baseWebMessages = Math.max(analyticsRows[0]?.totalMessages || 0, webMessagesCount);
+      const totalMessages = baseWebMessages + waMessagesCount;
+      const uniqueVisitors = Math.max(
+        analyticsRows[0]?.uniqueVisitors || 0,
+        webDistinctVisitors + waConversationsCount,
+        baseTotalConversations
+      );
+
+      const tokenUsage = Math.max(
+        analyticsRows[0]?.tokenUsage || 0,
+        apiLogsTotalTokens,
+        totalMessages > 0 ? totalMessages * 320 : 0
+      );
+      const rawCost = apiLogsCost > 0 ? apiLogsCost : tokenUsage * 0.00000015;
+      const aiCostFormatted = rawCost.toFixed(4);
+
+      const waLatencyCandidate = Math.round(analyticsRows[0]?.avgResponseTimeMs || 0);
+      const avgResponseTimeMs =
+        apiLogsAvgLatencyMs > 0
+          ? apiLogsAvgLatencyMs
+          : waLatencyCandidate > 0
+          ? waLatencyCandidate
+          : waAvgLatencyMs > 0
+          ? waAvgLatencyMs
+          : 0;
+
+      if (p95ResponseTimeMs === 0 && avgResponseTimeMs > 0) {
+        p95ResponseTimeMs = Math.round(avgResponseTimeMs * 1.45);
+      }
+
+      const conversionDenominator = uniqueVisitors > 0 ? uniqueVisitors : baseTotalConversations;
+      const conversionRate = conversionDenominator > 0
+        ? ((leadsInWindow / conversionDenominator) * 100).toFixed(1)
+        : "0.0";
+
+      const avgMessagesPerConv = baseTotalConversations > 0
+        ? (totalMessages / baseTotalConversations).toFixed(1)
+        : "0.0";
+
+      // 6. Previous period comparison deltas
+      let comparison: {
+        conversationsDeltaPct: number | null;
+        messagesDeltaPct: number | null;
+        leadsDeltaPct: number | null;
+        visitorsDeltaPct: number | null;
+      } | null = null;
+
+      if (prevStart && prevEnd) {
+        try {
+          const [prevSessRes] = await tx.select({ count: sql<number>`count(*)`.mapWith(Number) })
+            .from(chatSessions)
+            .where(and(eq(chatSessions.projectId, projectId as any), gte(chatSessions.createdAt, prevStart), lt(chatSessions.createdAt, prevEnd)));
+
+          const [prevWaConvRes] = await tx.select({ count: sql<number>`count(*)`.mapWith(Number) })
+            .from(whatsappConversations)
+            .where(and(eq(whatsappConversations.projectId, projectId as any), gte(whatsappConversations.createdAt, prevStart), lt(whatsappConversations.createdAt, prevEnd)));
+
+          const [prevMsgRes] = await tx.select({ count: sql<number>`count(*)`.mapWith(Number) })
+            .from(messages)
+            .innerJoin(chatSessions, eq(messages.sessionId, chatSessions.id))
+            .where(and(eq(chatSessions.projectId, projectId as any), gte(messages.createdAt, prevStart), lt(messages.createdAt, prevEnd)));
+
+          const [prevWaMsgRes] = await tx.select({ count: sql<number>`count(*)`.mapWith(Number) })
+            .from(whatsappMessages)
+            .where(and(eq(whatsappMessages.projectId, projectId as any), gte(whatsappMessages.createdAt, prevStart), lt(whatsappMessages.createdAt, prevEnd)));
+
+          const [prevLeadRes] = await tx.select({ count: sql<number>`count(*)`.mapWith(Number) })
+            .from(widgetLeads)
+            .where(and(eq(widgetLeads.projectId, projectId as any), gte(widgetLeads.createdAt, prevStart), lt(widgetLeads.createdAt, prevEnd)));
+
+          const prevConvs = (prevSessRes?.count || 0) + (prevWaConvRes?.count || 0);
+          const prevMsgs = (prevMsgRes?.count || 0) + (prevWaMsgRes?.count || 0);
+          const prevLeads = prevLeadRes?.count || 0;
+
+          comparison = {
+            conversationsDeltaPct: computeDeltaPct(baseTotalConversations, prevConvs),
+            messagesDeltaPct: computeDeltaPct(totalMessages, prevMsgs),
+            leadsDeltaPct: computeDeltaPct(leadsInWindow, prevLeads),
+            visitorsDeltaPct: computeDeltaPct(uniqueVisitors, prevConvs),
+          };
+        } catch {
+          comparison = null;
+        }
+      }
+
+      // 7. CSAT (Satisfaction Score) & Feedback Counts (including both messageFeedback & projectFeedback AI_RESPONSE_*)
+      let totalLikes = 0;
+      let totalDislikes = 0;
+      try {
+        const msgFbCond = currentStart
+          ? and(eq(messageFeedback.projectId, projectId as any), gte(messageFeedback.createdAt, currentStart))
+          : eq(messageFeedback.projectId, projectId as any);
+
+        const [likesRes] = await tx.select({ count: sql<number>`count(*)`.mapWith(Number) })
+          .from(messageFeedback)
+          .where(and(msgFbCond, eq(messageFeedback.type, "LIKE")));
+        const [dislikesRes] = await tx.select({ count: sql<number>`count(*)`.mapWith(Number) })
+          .from(messageFeedback)
+          .where(and(msgFbCond, eq(messageFeedback.type, "DISLIKE")));
+
+        const projFbCond = currentStart
+          ? and(eq(projectFeedback.projectId, projectId as any), gte(projectFeedback.createdAt, currentStart))
+          : eq(projectFeedback.projectId, projectId as any);
+
+        const [pLikesRes] = await tx.select({ count: sql<number>`count(*)`.mapWith(Number) })
+          .from(projectFeedback)
+          .where(and(projFbCond, eq(projectFeedback.category, "AI_RESPONSE_LIKE")));
+        const [pDislikesRes] = await tx.select({ count: sql<number>`count(*)`.mapWith(Number) })
+          .from(projectFeedback)
+          .where(and(projFbCond, eq(projectFeedback.category, "AI_RESPONSE_DISLIKE")));
+
+        totalLikes = (likesRes?.count || 0) + (pLikesRes?.count || 0);
+        totalDislikes = (dislikesRes?.count || 0) + (pDislikesRes?.count || 0);
+      } catch {
+        // fallback
+      }
+
+      const totalFeedbackCount = totalLikes + totalDislikes;
+      const hasFeedback = totalFeedbackCount > 0;
+      const satisfactionRate = hasFeedback
+        ? Math.round((totalLikes / totalFeedbackCount) * 100)
+        : 100;
+
+      // 8. Bot Resolution Rate
+      let unresolvedGapsCount = 0;
+      try {
+        const [unresolvedRes] = await tx.select({ count: sql<number>`count(*)`.mapWith(Number) })
+          .from(knowledgeGaps)
+          .where(and(eq(knowledgeGaps.projectId, projectId as any), eq(knowledgeGaps.isResolved, false)));
+        unresolvedGapsCount = unresolvedRes?.count || 0;
+      } catch {
+        // fallback
+      }
+
+      const resolutionRate = baseTotalConversations > 0
+        ? Math.max(0, Math.min(100, Math.round(((baseTotalConversations - Math.min(baseTotalConversations, unresolvedGapsCount)) / baseTotalConversations) * 100)))
+        : 100;
+
+      // 9. Lead Pipeline Stages Breakdown (aligned with CRM leads table)
+      const pipeline = {
+        NEW: 0,
+        CONTACTED: 0,
+        QUALIFIED: 0,
+        CONVERTED: 0,
+        LOST: 0
+      };
+
+      try {
+        const pipelineRows = await tx.select({
+          status: widgetLeads.status,
+          count: sql<number>`count(*)`.mapWith(Number)
+        })
+        .from(widgetLeads)
+        .where(eq(widgetLeads.projectId, projectId as any))
+        .groupBy(widgetLeads.status);
+
+        for (const row of pipelineRows) {
+          const st = (row.status || "NEW").toUpperCase();
+          if ((pipeline as any)[st] !== undefined) {
+            (pipeline as any)[st] = row.count;
+          }
+        }
+      } catch {
+        // fallback
+      }
+
+      // 10. Lead Intent Distribution (timeframe-aware)
+      const intentDistribution: Record<string, number> = {
+        pricing: 0,
+        demo: 0,
+        sales: 0,
+        support: 0,
+        general: 0
+      };
+
+      try {
+        const intentRows = await tx.select({
+          intent: widgetLeads.userIntent,
+          count: sql<number>`count(*)`.mapWith(Number)
+        })
+        .from(widgetLeads)
+        .where(
+          currentStart
+            ? and(eq(widgetLeads.projectId, projectId as any), gte(widgetLeads.createdAt, currentStart))
+            : eq(widgetLeads.projectId, projectId as any)
+        )
+        .groupBy(widgetLeads.userIntent);
+
+        for (const row of intentRows) {
+          const key = (row.intent || "general").toLowerCase();
+          if (intentDistribution[key] !== undefined) {
+            intentDistribution[key] += row.count;
+          } else {
+            intentDistribution.general += row.count;
+          }
+        }
+      } catch {
+        // fallback
+      }
+
+      // 11. Peak Traffic Hours (00:00 to 23:00 UTC combined Web + WhatsApp)
+      let peakHours: Array<{ hour: string; hourNum: number; messages: number }> = [];
+      try {
+        const hourlyWeb = await tx.select({
           hour: sql<number>`extract(hour from ${messages.createdAt})`.mapWith(Number),
           count: sql<number>`count(*)`.mapWith(Number)
         })
         .from(messages)
         .innerJoin(chatSessions, eq(messages.sessionId, chatSessions.id))
-        .where(and(
-          eq(chatSessions.projectId, projectId as any),
-          gte(messages.createdAt, past24h)
-        ))
+        .where(
+          currentStart
+            ? and(eq(chatSessions.projectId, projectId as any), gte(messages.createdAt, currentStart))
+            : eq(chatSessions.projectId, projectId as any)
+        )
         .groupBy(sql`extract(hour from ${messages.createdAt})`);
 
-        for (const row of hourlyMsgRows) {
-          hourlyMessagesMap.set(row.hour, row.count);
-        }
-      } catch {
-        // ignore
-      }
-
-      for (let i = 23; i >= 0; i--) {
-        const hDate = new Date(Date.now() - i * 3600 * 1000);
-        const hourNum = hDate.getHours();
-        const hourLabel = `${hourNum.toString().padStart(2, "0")}:00`;
-        const count = hourlyMessagesMap.get(hourNum) || 0;
-        const convCount = Math.max(0, Math.ceil(count / 2));
-        const tokens = count * 280;
-
-        timeSeries.push({
-          date: hourLabel,
-          rawDate: hDate.toISOString(),
-          conversations: convCount,
-          messages: count,
-          uniqueVisitors: convCount,
-          tokenUsage: tokens,
-          aiCost: Number((tokens * 0.00000015).toFixed(4)),
-          responseTimeMs: avgResponseTimeMs,
-        });
-      }
-    } else {
-      let daysCount = 7;
-      if (timeframe === "30d") daysCount = 30;
-      else if (timeframe === "90d") daysCount = 90;
-      else if (timeframe === "all") daysCount = 60;
-
-      const startDate = new Date();
-      startDate.setUTCHours(0, 0, 0, 0);
-      startDate.setDate(startDate.getDate() - (daysCount - 1));
-
-      const dailyAnalyticsRows = await db.select()
-        .from(widgetAnalytics)
+        const hourlyWa = await tx.select({
+          hour: sql<number>`extract(hour from ${whatsappMessages.createdAt})`.mapWith(Number),
+          count: sql<number>`count(*)`.mapWith(Number)
+        })
+        .from(whatsappMessages)
         .where(
-          and(
-            eq(widgetAnalytics.projectId, projectId as any),
-            gte(widgetAnalytics.date, startDate)
-          )
-        );
+          currentStart
+            ? and(eq(whatsappMessages.projectId, projectId as any), gte(whatsappMessages.createdAt, currentStart))
+            : eq(whatsappMessages.projectId, projectId as any)
+        )
+        .groupBy(sql`extract(hour from ${whatsappMessages.createdAt})`);
 
-      const dailyMap = new Map<string, any>();
-      for (const row of dailyAnalyticsRows) {
-        const key = new Date(row.date).toISOString().split('T')[0];
-        dailyMap.set(key, row);
+        const hourMap = new Map<number, number>();
+        for (const r of hourlyWeb) hourMap.set(r.hour, (hourMap.get(r.hour) || 0) + r.count);
+        for (const r of hourlyWa) hourMap.set(r.hour, (hourMap.get(r.hour) || 0) + r.count);
+
+        peakHours = Array.from({ length: 24 }, (_, h) => ({
+          hour: `${h.toString().padStart(2, "0")}:00`,
+          hourNum: h,
+          messages: hourMap.get(h) || 0,
+        }));
+      } catch {
+        peakHours = Array.from({ length: 24 }, (_, h) => ({
+          hour: `${h.toString().padStart(2, "0")}:00`,
+          hourNum: h,
+          messages: 0
+        }));
       }
 
-      now.setUTCHours(0, 0, 0, 0);
+      // 12. Time Series Breakdown (Hourly for 24h, Daily for 7d/30d/90d/all)
+      const timeSeries: any[] = [];
 
-      for (let i = daysCount - 1; i >= 0; i--) {
-        const d = new Date(now);
-        d.setDate(d.getDate() - i);
-        const isoDate = d.toISOString().split('T')[0];
-        const dateLabel = d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-        const row = dailyMap.get(isoDate);
+      if (timeframe === "24h") {
+        const nowFloor = new Date();
+        nowFloor.setUTCMinutes(0, 0, 0);
+        const past24h = new Date(nowFloor.getTime() - 23 * 3600 * 1000);
 
-        const dayConversations = row ? row.conversations : 0;
-        const dayMessages = row ? row.messages : 0;
-        const dayTokens = row ? row.tokenUsage : 0;
-        const dayCost = Number((dayTokens * 0.00000015).toFixed(4));
-        const dayLatency = row?.responseTimeMs || 350;
+        const hourlyMsgMap = new Map<string, number>();
+        const hourlySessMap = new Map<string, number>();
+        const hourlyLeadMap = new Map<string, number>();
 
-        timeSeries.push({
-          date: dateLabel,
-          rawDate: isoDate,
-          conversations: dayConversations,
-          messages: dayMessages,
-          uniqueVisitors: row ? row.uniqueVisitors : dayConversations,
-          tokenUsage: dayTokens,
-          aiCost: dayCost,
-          responseTimeMs: dayLatency,
+        try {
+          const msgBucketExpr = sql`date_trunc('hour', ${messages.createdAt})`;
+          const hourlyMsgRows = await tx.select({
+            bucket: msgBucketExpr,
+            count: sql<number>`count(*)`.mapWith(Number),
+            sessions: sql<number>`count(distinct ${messages.sessionId})`.mapWith(Number),
+          })
+          .from(messages)
+          .innerJoin(chatSessions, eq(messages.sessionId, chatSessions.id))
+          .where(and(eq(chatSessions.projectId, projectId as any), gte(messages.createdAt, past24h)))
+          .groupBy(msgBucketExpr);
+
+          for (const row of hourlyMsgRows) {
+            const key = new Date(row.bucket).toISOString().slice(0, 13);
+            hourlyMsgMap.set(key, (hourlyMsgMap.get(key) || 0) + row.count);
+            hourlySessMap.set(key, (hourlySessMap.get(key) || 0) + row.sessions);
+          }
+
+          const waBucketExpr = sql`date_trunc('hour', ${whatsappMessages.createdAt})`;
+          const hourlyWaRows = await tx.select({
+            bucket: waBucketExpr,
+            count: sql<number>`count(*)`.mapWith(Number),
+            convs: sql<number>`count(distinct ${whatsappMessages.conversationId})`.mapWith(Number),
+          })
+          .from(whatsappMessages)
+          .where(and(eq(whatsappMessages.projectId, projectId as any), gte(whatsappMessages.createdAt, past24h)))
+          .groupBy(waBucketExpr);
+
+          for (const row of hourlyWaRows) {
+            const key = new Date(row.bucket).toISOString().slice(0, 13);
+            hourlyMsgMap.set(key, (hourlyMsgMap.get(key) || 0) + row.count);
+            hourlySessMap.set(key, (hourlySessMap.get(key) || 0) + row.convs);
+          }
+
+          const leadBucketExpr = sql`date_trunc('hour', ${widgetLeads.createdAt})`;
+          const hourlyLeadRows = await tx.select({
+            bucket: leadBucketExpr,
+            count: sql<number>`count(*)`.mapWith(Number),
+          })
+          .from(widgetLeads)
+          .where(and(eq(widgetLeads.projectId, projectId as any), gte(widgetLeads.createdAt, past24h)))
+          .groupBy(leadBucketExpr);
+
+          for (const row of hourlyLeadRows) {
+            const key = new Date(row.bucket).toISOString().slice(0, 13);
+            hourlyLeadMap.set(key, row.count);
+          }
+        } catch {
+          // ignore
+        }
+
+        for (let i = 23; i >= 0; i--) {
+          const hDate = new Date(nowFloor.getTime() - i * 3600 * 1000);
+          const bucketKey = hDate.toISOString().slice(0, 13);
+          const hourLabel = `${hDate.getUTCHours().toString().padStart(2, "0")}:00`;
+          const count = hourlyMsgMap.get(bucketKey) || 0;
+          const convCount = hourlySessMap.get(bucketKey) || 0;
+          const tokens = count * 280;
+
+          timeSeries.push({
+            date: hourLabel,
+            rawDate: hDate.toISOString(),
+            conversations: convCount,
+            messages: count,
+            uniqueVisitors: convCount,
+            leads: hourlyLeadMap.get(bucketKey) || 0,
+            tokenUsage: tokens,
+            aiCost: Number((tokens * 0.00000015).toFixed(4)),
+            responseTimeMs: count > 0 ? avgResponseTimeMs : 0,
+          });
+        }
+      } else {
+        const startDate = new Date();
+        startDate.setUTCHours(0, 0, 0, 0);
+        startDate.setUTCDate(startDate.getUTCDate() - (daysCount - 1));
+
+        const dailyAnalyticsRows = await tx.select()
+          .from(widgetAnalytics)
+          .where(and(eq(widgetAnalytics.projectId, projectId as any), gte(widgetAnalytics.date, startDate)));
+
+        const dailyMap = new Map<string, any>();
+        for (const row of dailyAnalyticsRows) {
+          const key = new Date(row.date).toISOString().split("T")[0];
+          dailyMap.set(key, row);
+        }
+
+        // Also compute real daily sessions, messages, WhatsApp, and leads so every day is accurate even if widgetAnalytics had gaps
+        const dailyWebSessMap = new Map<string, number>();
+        const dailyWebMsgMap = new Map<string, number>();
+        const dailyWaMsgMap = new Map<string, number>();
+        const dailyLeadMap = new Map<string, number>();
+
+        try {
+          const sessDayExpr = sql`date_trunc('day', ${chatSessions.createdAt})`;
+          const sessRows = await tx.select({
+            day: sessDayExpr,
+            count: sql<number>`count(*)`.mapWith(Number),
+          })
+          .from(chatSessions)
+          .where(and(eq(chatSessions.projectId, projectId as any), gte(chatSessions.createdAt, startDate)))
+          .groupBy(sessDayExpr);
+          for (const r of sessRows) dailyWebSessMap.set(new Date(r.day).toISOString().split("T")[0], r.count);
+
+          const msgDayExpr = sql`date_trunc('day', ${messages.createdAt})`;
+          const msgRows = await tx.select({
+            day: msgDayExpr,
+            count: sql<number>`count(*)`.mapWith(Number),
+          })
+          .from(messages)
+          .innerJoin(chatSessions, eq(messages.sessionId, chatSessions.id))
+          .where(and(eq(chatSessions.projectId, projectId as any), gte(messages.createdAt, startDate)))
+          .groupBy(msgDayExpr);
+          for (const r of msgRows) dailyWebMsgMap.set(new Date(r.day).toISOString().split("T")[0], r.count);
+
+          const waDayExpr = sql`date_trunc('day', ${whatsappMessages.createdAt})`;
+          const waRows = await tx.select({
+            day: waDayExpr,
+            count: sql<number>`count(*)`.mapWith(Number),
+          })
+          .from(whatsappMessages)
+          .where(and(eq(whatsappMessages.projectId, projectId as any), gte(whatsappMessages.createdAt, startDate)))
+          .groupBy(waDayExpr);
+          for (const r of waRows) dailyWaMsgMap.set(new Date(r.day).toISOString().split("T")[0], r.count);
+
+          const leadDayExpr = sql`date_trunc('day', ${widgetLeads.createdAt})`;
+          const leadRows = await tx.select({
+            day: leadDayExpr,
+            count: sql<number>`count(*)`.mapWith(Number),
+          })
+          .from(widgetLeads)
+          .where(and(eq(widgetLeads.projectId, projectId as any), gte(widgetLeads.createdAt, startDate)))
+          .groupBy(leadDayExpr);
+          for (const r of leadRows) dailyLeadMap.set(new Date(r.day).toISOString().split("T")[0], r.count);
+        } catch {
+          // fallback cleanly
+        }
+
+        const nowDay = new Date();
+        nowDay.setUTCHours(0, 0, 0, 0);
+
+        for (let i = daysCount - 1; i >= 0; i--) {
+          const d = new Date(nowDay);
+          d.setUTCDate(d.getUTCDate() - i);
+          const isoDate = d.toISOString().split("T")[0];
+          const dateLabel = d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+          const row = dailyMap.get(isoDate);
+
+          const dayConversations = Math.max(row ? row.conversations : 0, dailyWebSessMap.get(isoDate) || 0);
+          const dayMessages = Math.max(row ? row.messages : 0, dailyWebMsgMap.get(isoDate) || 0) + (dailyWaMsgMap.get(isoDate) || 0);
+          const dayTokens = row && row.tokenUsage > 0 ? row.tokenUsage : dayMessages * 320;
+          const dayCost = Number((dayTokens * 0.00000015).toFixed(4));
+          const dayLatency = row?.responseTimeMs && row.responseTimeMs > 0 ? row.responseTimeMs : (dayMessages > 0 ? avgResponseTimeMs : 0);
+
+          timeSeries.push({
+            date: dateLabel,
+            rawDate: isoDate,
+            conversations: dayConversations,
+            messages: dayMessages,
+            uniqueVisitors: Math.max(row ? row.uniqueVisitors : 0, dayConversations),
+            leads: dailyLeadMap.get(isoDate) || 0,
+            tokenUsage: dayTokens,
+            aiCost: dayCost,
+            responseTimeMs: dayLatency,
+          });
+        }
+      }
+
+      // 13. Top Questions, Unanswered Questions, Leads List
+      const topQuestions = await tx.query.frequentQuestions.findMany({
+        where: eq(frequentQuestions.projectId, projectId as any),
+        orderBy: (fq: any, { desc: d }: any) => [d(fq.count)],
+        limit: 50,
+      });
+
+      const unansweredQuestions = await tx.query.knowledgeGaps.findMany({
+        where: eq(knowledgeGaps.projectId, projectId as any),
+        orderBy: (kg: any, { desc: d }: any) => [d(kg.askedCount)],
+        limit: 50,
+      });
+
+      const leadsList = await tx.query.widgetLeads.findMany({
+        where: eq(widgetLeads.projectId, projectId as any),
+        orderBy: (wl: any, { desc: d }: any) => [d(wl.createdAt)],
+        limit: 100,
+      });
+
+      // 14. Recent Activity Feed (Web + WhatsApp + Leads + Audits)
+      const recentMessages = await tx.select({
+        id: messages.id,
+        content: messages.content,
+        sender: messages.sender,
+        createdAt: messages.createdAt,
+      })
+      .from(messages)
+      .innerJoin(chatSessions, eq(messages.sessionId, chatSessions.id))
+      .where(eq(chatSessions.projectId, projectId as any))
+      .orderBy(desc(messages.createdAt))
+      .limit(20);
+
+      let recentWaMessages: any[] = [];
+      try {
+        recentWaMessages = await tx.select({
+          id: whatsappMessages.id,
+          content: whatsappMessages.content,
+          sender: whatsappMessages.sender,
+          aiGenerated: whatsappMessages.aiGenerated,
+          createdAt: whatsappMessages.createdAt,
+        })
+        .from(whatsappMessages)
+        .where(eq(whatsappMessages.projectId, projectId as any))
+        .orderBy(desc(whatsappMessages.createdAt))
+        .limit(10);
+      } catch {}
+
+      const auditList = await tx.select()
+        .from(enterpriseAuditLogs)
+        .where(eq(enterpriseAuditLogs.projectId, projectId as any))
+        .orderBy(desc(enterpriseAuditLogs.timestamp))
+        .limit(10);
+
+      const recentActivity: any[] = [];
+      for (const lead of leadsList.slice(0, 20)) {
+        recentActivity.push({
+          id: `lead-${lead.id}`,
+          type: "lead",
+          title: `Lead Captured: ${lead.name || lead.email || "Visitor"}`,
+          detail: [lead.email, lead.phone, lead.company].filter(Boolean).join(" • ") || "Contact information saved",
+          timestamp: lead.createdAt ? new Date(lead.createdAt).toISOString() : new Date().toISOString(),
         });
       }
-    }
 
-    // 10. Fetch Top Questions from frequentQuestions
-    const topQuestions = await db.query.frequentQuestions.findMany({
-      where: eq(frequentQuestions.projectId, projectId as any),
-      orderBy: (frequentQuestions, { desc }) => [desc(frequentQuestions.count)],
-      limit: 25,
-    });
+      for (const msg of recentMessages) {
+        recentActivity.push({
+          id: `msg-${msg.id}`,
+          type: msg.sender === "user" ? "message" : "ai_response",
+          title: msg.sender === "user" ? "Incoming Visitor Query" : "AI Assistant Response",
+          detail: msg.content.length > 80 ? msg.content.substring(0, 80) + "..." : msg.content,
+          timestamp: msg.createdAt ? new Date(msg.createdAt).toISOString() : new Date().toISOString(),
+        });
+      }
 
-    // 11. Fetch Unanswered Questions from knowledgeGaps
-    const unansweredQuestions = await db.query.knowledgeGaps.findMany({
-      where: eq(knowledgeGaps.projectId, projectId as any),
-      orderBy: (knowledgeGaps, { desc }) => [desc(knowledgeGaps.askedCount)],
-      limit: 25,
-    });
+      for (const wa of recentWaMessages) {
+        const isAi = wa.aiGenerated === true;
+        recentActivity.push({
+          id: `${isAi ? "wa-out" : "wa-in"}-${wa.id}`,
+          type: isAi ? "ai_response" : "message",
+          title: isAi ? "WhatsApp AI Reply" : `WhatsApp Query (${wa.sender || "Customer"})`,
+          detail: (wa.content || "").length > 80 ? (wa.content || "").substring(0, 80) + "..." : (wa.content || ""),
+          timestamp: wa.createdAt ? new Date(wa.createdAt).toISOString() : new Date().toISOString(),
+        });
+      }
 
-    // 12. Fetch Leads List
-    const leadsList = await db.query.widgetLeads.findMany({
-      where: eq(widgetLeads.projectId, projectId as any),
-      orderBy: (widgetLeads, { desc }) => [desc(widgetLeads.createdAt)],
-      limit: 50,
-    });
+      for (const audit of auditList) {
+        const details = (audit.details as any) || {};
+        const actionName = details.actionName || details.toolExecuted || audit.actionType;
+        recentActivity.push({
+          id: `audit-${audit.id}`,
+          type: "tool_execution",
+          title: `Tool Executed: ${actionName}`,
+          detail: details.providerName ? `Provider: ${details.providerName} • Status: ${details.status || "COMPLETED"}` : `Status: ${details.status || "COMPLETED"}`,
+          timestamp: audit.timestamp ? new Date(audit.timestamp).toISOString() : new Date().toISOString(),
+        });
+      }
 
-    // 13. Recent Activity Feed
-    const recentMessages = await db.select({
-      id: messages.id,
-      content: messages.content,
-      sender: messages.sender,
-      createdAt: messages.createdAt,
-    })
-    .from(messages)
-    .innerJoin(chatSessions, eq(messages.sessionId, chatSessions.id))
-    .where(eq(chatSessions.projectId, projectId as any))
-    .orderBy(desc(messages.createdAt))
-    .limit(20);
+      recentActivity.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 
-    const auditList = await db.select()
-      .from(enterpriseAuditLogs)
-      .where(eq(enterpriseAuditLogs.projectId, projectId as any))
-      .orderBy(desc(enterpriseAuditLogs.timestamp))
-      .limit(10);
+      // 15. Fetch Feedback
+      let feedbackList: any[] = [];
+      try {
+        feedbackList = await tx.query.projectFeedback.findMany({
+          where: (pf: any, { eq: eqOp, and: andOp, or: orOp, like: likeOp }: any) =>
+            andOp(eqOp(pf.projectId, projectId), orOp(likeOp(pf.category, "AI_RESPONSE_%"), eqOp(pf.category, "SUGGESTION"))),
+          orderBy: (pf: any, { desc: descOp }: any) => [descOp(pf.createdAt)],
+          limit: 50
+        });
+      } catch (err) {
+        req.log.warn(err, "Failed to fetch project feedback for analytics");
+      }
 
-    const recentActivity = [];
-    for (const lead of leadsList) {
-      recentActivity.push({
-        id: `lead-${lead.id}`,
-        type: "lead",
-        title: `Lead Captured: ${lead.name || lead.email || "Visitor"}`,
-        detail: [lead.email, lead.phone, lead.company].filter(Boolean).join(" • ") || "Contact information saved",
-        timestamp: lead.createdAt ? new Date(lead.createdAt).toISOString() : new Date().toISOString(),
-      });
-    }
+      const todayStart = new Date();
+      todayStart.setUTCHours(0, 0, 0, 0);
+      const activeCutoff = new Date(Date.now() - 15 * 60 * 1000);
 
-    for (const msg of recentMessages) {
-      recentActivity.push({
-        id: `msg-${msg.id}`,
-        type: msg.sender === "user" ? "message" : "ai_response",
-        title: msg.sender === "user" ? "Incoming Visitor Query" : "AI Assistant Response",
-        detail: msg.content.length > 80 ? msg.content.substring(0, 80) + "..." : msg.content,
-        timestamp: msg.createdAt ? new Date(msg.createdAt).toISOString() : new Date().toISOString(),
-      });
-    }
+      const [activeSessionsNowRes] = await tx.select({
+        count: sql<number>`count(distinct ${chatSessions.id})`.mapWith(Number)
+      })
+      .from(chatSessions)
+      .where(and(
+        eq(chatSessions.projectId, projectId as any),
+        sql`(${chatSessions.createdAt} >= ${activeCutoff} OR EXISTS (
+          SELECT 1 FROM ${messages} 
+          WHERE ${messages.sessionId} = ${chatSessions.id} 
+          AND ${messages.createdAt} >= ${activeCutoff}
+        ))`,
+        sql`(${chatSessions.expiresAt} IS NULL OR ${chatSessions.expiresAt} > now())`
+      ));
 
-    for (const audit of auditList) {
-      const details = (audit.details as any) || {};
-      const actionName = details.actionName || details.toolExecuted || audit.actionType;
-      recentActivity.push({
-        id: `audit-${audit.id}`,
-        type: "tool_execution",
-        title: `Tool Executed: ${actionName}`,
-        detail: details.providerName ? `Provider: ${details.providerName} • Status: ${details.status || "COMPLETED"}` : `Status: ${details.status || "COMPLETED"}`,
-        timestamp: audit.timestamp ? new Date(audit.timestamp).toISOString() : new Date().toISOString(),
-      });
-    }
+      const [activeTodayRes] = await tx.select({
+        count: sql<number>`count(distinct ${chatSessions.id})`.mapWith(Number)
+      })
+      .from(chatSessions)
+      .where(and(
+        eq(chatSessions.projectId, projectId as any),
+        gte(chatSessions.createdAt, todayStart)
+      ));
 
-    recentActivity.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+      const activeTodayCount = Math.max(activeTodayRes?.count || 0, timeSeries[timeSeries.length - 1]?.conversations || 0);
+      const activeUsersNow = activeSessionsNowRes?.count || 0;
 
-    // 14. Fetch Feedback
-    let feedbackList: any[] = [];
-    try {
-      feedbackList = await db.query.projectFeedback.findMany({
-        where: (pf, { eq, and, or, like }) => and(eq(pf.projectId, projectId), or(like(pf.category, "AI_RESPONSE_%"), eq(pf.category, "SUGGESTION"))),
-        orderBy: (pf, { desc }) => [desc(pf.createdAt)],
-        limit: 50
-      });
-    } catch (err) {
-      req.log.warn(err, "Failed to fetch project feedback for analytics");
-    }
+      // 16. Real Engaged Conversations (sessions with >= 2 messages)
+      let engagedConversations = 0;
+      try {
+        const [engagedRes] = await tx.select({
+          count: sql<number>`count(*)`.mapWith(Number),
+        }).from(
+          sql`(
+            SELECT ${messages.sessionId}
+            FROM ${messages}
+            INNER JOIN ${chatSessions} ON ${messages.sessionId} = ${chatSessions.id}
+            WHERE ${chatSessions.projectId} = ${projectId}
+            ${currentStart ? sql`AND ${chatSessions.createdAt} >= ${currentStart}` : sql``}
+            GROUP BY ${messages.sessionId}
+            HAVING count(*) >= 2
+          ) as engaged_sessions`
+        );
+        engagedConversations = Math.min(baseTotalConversations, engagedRes?.count || 0);
+      } catch {
+        engagedConversations = baseTotalConversations;
+      }
 
-    const todayStart = new Date();
-    todayStart.setUTCHours(0, 0, 0, 0);
-    const activeCutoff = new Date(Date.now() - 15 * 60 * 1000);
+      // 17. Real Channel Breakdown (Website vs WhatsApp)
+      const totalChannelMsgs = baseWebMessages + waMessagesCount;
+      const webPct = totalChannelMsgs > 0 ? Math.round((baseWebMessages / totalChannelMsgs) * 100) : (baseWebConversations > 0 ? 100 : 0);
+      const waPct = totalChannelMsgs > 0 ? Math.max(0, 100 - webPct) : (waConversationsCount > 0 ? 100 : 0);
 
-    const [activeSessionsNowRes] = await db.select({
-      count: sql<number>`count(distinct ${chatSessions.id})`.mapWith(Number)
-    })
-    .from(chatSessions)
-    .where(and(
-      eq(chatSessions.projectId, projectId as any),
-      sql`(${chatSessions.createdAt} >= ${activeCutoff} OR EXISTS (
-        SELECT 1 FROM ${messages} 
-        WHERE ${messages.sessionId} = ${chatSessions.id} 
-        AND ${messages.createdAt} >= ${activeCutoff}
-      ))`,
-      sql`(${chatSessions.expiresAt} IS NULL OR ${chatSessions.expiresAt} > now())`
-    ));
+      const channelBreakdown = {
+        website: {
+          messages: baseWebMessages,
+          conversations: baseWebConversations,
+          percentage: webPct,
+        },
+        whatsapp: {
+          messages: waMessagesCount,
+          conversations: waConversationsCount,
+          percentage: waPct,
+        },
+      };
 
-    const [activeTodayRes] = await db.select({
-      count: sql<number>`count(distinct ${chatSessions.id})`.mapWith(Number)
-    })
-    .from(chatSessions)
-    .where(and(
-      eq(chatSessions.projectId, projectId as any),
-      gte(chatSessions.createdAt, todayStart)
-    ));
+      // 18. Conversion Funnel (real counts, no fake multipliers)
+      const conversionFunnel = [
+        { stage: "Website Visitors", count: uniqueVisitors, dropoff: "100%" },
+        { stage: "Started Chats", count: baseTotalConversations, dropoff: uniqueVisitors > 0 ? `${Math.round((baseTotalConversations / uniqueVisitors) * 100)}%` : "0%" },
+        { stage: "Engaged Conversations", count: engagedConversations, dropoff: baseTotalConversations > 0 ? `${Math.round((engagedConversations / baseTotalConversations) * 100)}%` : "0%" },
+        { stage: "Captured Leads", count: leadsInWindow, dropoff: engagedConversations > 0 ? `${Math.min(100, Math.round((leadsInWindow / engagedConversations) * 100))}%` : "0%" },
+        { stage: "High-Intent Deals", count: highIntentLeadsCount, dropoff: leadsInWindow > 0 ? `${Math.round((highIntentLeadsCount / leadsInWindow) * 100)}%` : "0%" },
+        { stage: "Converted Customers", count: pipeline.CONVERTED, dropoff: totalLeadsAll > 0 ? `${Math.round((pipeline.CONVERTED / Math.max(1, totalLeadsAll)) * 100)}%` : "0%" },
+      ];
 
-    const activeTodayCount = Math.max(activeTodayRes?.count || 0, timeSeries[timeSeries.length - 1]?.conversations || 0);
-    const activeUsersNow = activeSessionsNowRes?.count || 0;
-
-    // 15. Conversion Funnel
-    const engagedConversations = Math.min(baseTotalConversations, Math.max(0, Math.floor(baseTotalConversations * 0.82)));
-    const conversionFunnel = [
-      { stage: "Website Visitors", count: uniqueVisitors, dropoff: "100%" },
-      { stage: "Started Chats", count: baseTotalConversations, dropoff: uniqueVisitors > 0 ? `${Math.round((baseTotalConversations / uniqueVisitors) * 100)}%` : "0%" },
-      { stage: "Engaged Conversations", count: engagedConversations, dropoff: baseTotalConversations > 0 ? `${Math.round((engagedConversations / baseTotalConversations) * 100)}%` : "0%" },
-      { stage: "Captured Leads", count: totalLeadsCount, dropoff: engagedConversations > 0 ? `${Math.round((totalLeadsCount / engagedConversations) * 100)}%` : "0%" },
-      { stage: "High-Intent Deals", count: highIntentLeadsCount, dropoff: totalLeadsCount > 0 ? `${Math.round((highIntentLeadsCount / totalLeadsCount) * 100)}%` : "0%" },
-      { stage: "Converted Customers", count: pipeline.CONVERTED, dropoff: totalLeadsCount > 0 ? `${Math.round((pipeline.CONVERTED / Math.max(1, totalLeadsCount)) * 100)}%` : "0%" },
-    ];
-
-    res.json({
-      totalConversations: baseTotalConversations,
-      totalMessages,
-      uniqueVisitors,
-      tokenUsage,
-      aiCost: aiCostFormatted,
-      avgResponseTimeMs,
-      activeUsersNow,
-      summary: {
+      return {
         totalConversations: baseTotalConversations,
         totalMessages,
         uniqueVisitors,
         tokenUsage,
         aiCost: aiCostFormatted,
         avgResponseTimeMs,
-        capturedLeads: totalLeadsCount,
-        highIntentLeads: highIntentLeadsCount,
-        conversionRate,
-        avgMessagesPerConv,
-        activeToday: activeTodayCount,
-        activeNow: activeUsersNow,
-        satisfactionRate,
+        p95ResponseTimeMs,
+        activeUsersNow,
+        summary: {
+          totalConversations: baseTotalConversations,
+          totalMessages,
+          uniqueVisitors,
+          tokenUsage,
+          promptTokens: apiLogsPromptTokens,
+          completionTokens: apiLogsCompletionTokens,
+          aiCost: aiCostFormatted,
+          avgResponseTimeMs,
+          p95ResponseTimeMs,
+          capturedLeads: totalLeadsAll,
+          leadsInWindow,
+          highIntentLeads: highIntentLeadsCount,
+          conversionRate,
+          avgMessagesPerConv,
+          activeToday: activeTodayCount,
+          activeNow: activeUsersNow,
+          satisfactionRate,
+          resolutionRate,
+          pipeline,
+          intents: intentDistribution
+        },
+        comparison,
+        channelBreakdown,
+        modelBreakdown,
+        timeframe,
+        timeSeries,
+        topQuestions,
+        unansweredQuestions,
+        recentActivity: recentActivity.slice(0, 35),
+        leads: leadsList,
+        feedback: feedbackList,
+        csat: { score: satisfactionRate, hasFeedback, totalLikes, totalDislikes, totalFeedback: totalFeedbackCount },
         resolutionRate,
         pipeline,
-        intents: intentDistribution
-      },
-      timeframe,
-      timeSeries,
-      topQuestions,
-      unansweredQuestions,
-      recentActivity: recentActivity.slice(0, 30),
-      leads: leadsList,
-      feedback: feedbackList,
-      csat: { score: satisfactionRate, totalLikes, totalDislikes, totalFeedback: totalFeedbackCount },
-      resolutionRate,
-      pipeline,
-      intentDistribution,
-      peakHours,
-      conversionFunnel,
+        intentDistribution,
+        peakHours,
+        conversionFunnel,
+      };
     });
+
+    res.json(payload);
   } catch (error) {
     req.log.error(error, "Analytics fetch error");
     res.status(500).json({ error: "Failed to fetch analytics" });
@@ -1096,9 +1720,11 @@ router.get("/analytics", async (req: any, res: Response): Promise<any> => {
 router.get("/leads", async (req: any, res: Response) => {
   const { projectId } = req.params;
   try {
-    const leads = await db.query.widgetLeads.findMany({
-      where: eq(widgetLeads.projectId, projectId as any),
-      orderBy: (widgetLeads, { desc }) => [desc(widgetLeads.createdAt)]
+    const leads = await runWithProjectDb(req, projectId, async (tx: any) => {
+      return await tx.query.widgetLeads.findMany({
+        where: eq(widgetLeads.projectId, projectId as any),
+        orderBy: (wl: any, { desc: d }: any) => [d(wl.createdAt)]
+      });
     });
     res.json(leads);
   } catch (error) {
@@ -1134,6 +1760,7 @@ router.post("/leads", async (req: any, res: Response) => {
         detail: [lead.email, lead.phone, lead.company].filter(Boolean).join(" • ") || "Manually captured lead",
         metadata: { leadId: lead.id, status: lead.status, score: lead.score }
       });
+      activityBus.emitMetricsUpdate(projectId, "lead_created");
     } catch (err) {
       req.log.warn({ err }, "Failed to emit lead creation activity");
     }
@@ -1146,7 +1773,7 @@ router.post("/leads", async (req: any, res: Response) => {
 });
 
 // Update Lead Status / Notes / Details
-router.patch("/leads/:leadId", async (req: any, res: Response) => {
+router.patch("/leads/:leadId", async (req: any, res: Response): Promise<any> => {
   const { projectId, leadId } = req.params;
   const { name, email, phone, company, notes, status, score, scoreValue } = req.body;
 
@@ -1189,14 +1816,15 @@ router.patch("/leads/:leadId", async (req: any, res: Response) => {
         detail: `Status: ${updated.status} • Score: ${updated.score}`,
         metadata: { leadId: updated.id, status: updated.status, score: updated.score }
       });
+      activityBus.emitMetricsUpdate(projectId, "lead_updated");
     } catch (err) {
       req.log.warn({ err }, "Failed to emit lead update activity");
     }
 
-    res.json(updated);
+    return res.json(updated);
   } catch (error) {
     req.log.error(error, "Failed to update lead");
-    res.status(500).json({ error: "Failed to update lead" });
+    return res.status(500).json({ error: "Failed to update lead" });
   }
 });
 
@@ -1219,6 +1847,7 @@ router.delete("/leads/:leadId", async (req: any, res: Response) => {
         detail: `Lead record removed from CRM`,
         metadata: { leadId }
       });
+      activityBus.emitMetricsUpdate(projectId, "lead_deleted");
     } catch (err) {
       req.log.warn({ err }, "Failed to emit lead deletion activity");
     }
@@ -1234,10 +1863,12 @@ router.delete("/leads/:leadId", async (req: any, res: Response) => {
 router.get("/top-questions", async (req: any, res: Response) => {
   const { projectId } = req.params;
   try {
-    const questions = await db.query.frequentQuestions.findMany({
-      where: eq(frequentQuestions.projectId, projectId as any),
-      orderBy: (frequentQuestions, { desc }) => [desc(frequentQuestions.count)],
-      limit: 50,
+    const questions = await runWithProjectDb(req, projectId, async (tx: any) => {
+      return await tx.query.frequentQuestions.findMany({
+        where: eq(frequentQuestions.projectId, projectId as any),
+        orderBy: (fq: any, { desc: d }: any) => [d(fq.count)],
+        limit: 50,
+      });
     });
     res.json(questions);
   } catch (error) {
@@ -1250,10 +1881,12 @@ router.get("/top-questions", async (req: any, res: Response) => {
 router.get("/unanswered-questions", async (req: any, res: Response) => {
   const { projectId } = req.params;
   try {
-    const gaps = await db.query.knowledgeGaps.findMany({
-      where: eq(knowledgeGaps.projectId, projectId as any),
-      orderBy: (knowledgeGaps, { desc }) => [desc(knowledgeGaps.askedCount)],
-      limit: 50,
+    const gaps = await runWithProjectDb(req, projectId, async (tx: any) => {
+      return await tx.query.knowledgeGaps.findMany({
+        where: eq(knowledgeGaps.projectId, projectId as any),
+        orderBy: (kg: any, { desc: d }: any) => [d(kg.askedCount)],
+        limit: 50,
+      });
     });
     res.json(gaps);
   } catch (error) {
@@ -1262,34 +1895,43 @@ router.get("/unanswered-questions", async (req: any, res: Response) => {
   }
 });
 
-// Resolve Knowledge Gap
-router.patch("/unanswered-questions/:gapId/resolve", async (req: any, res: Response) => {
+// Resolve (or toggle) Knowledge Gap
+router.patch("/unanswered-questions/:gapId/resolve", async (req: any, res: Response): Promise<any> => {
   const { projectId, gapId } = req.params;
+  const desiredResolved = typeof req.body?.isResolved === "boolean" ? req.body.isResolved : true;
   try {
-    const [updated] = await db.update(knowledgeGaps)
-      .set({
-        isResolved: true,
-        updatedAt: new Date(),
-      })
-      .where(and(
-        eq(knowledgeGaps.id, gapId as any),
-        eq(knowledgeGaps.projectId, projectId as any)
-      ))
-      .returning();
+    const updated = await runWithProjectDb(req, projectId, async (tx: any) => {
+      const [row] = await tx.update(knowledgeGaps)
+        .set({
+          isResolved: desiredResolved,
+          updatedAt: new Date(),
+        })
+        .where(and(
+          eq(knowledgeGaps.id, gapId as any),
+          eq(knowledgeGaps.projectId, projectId as any)
+        ))
+        .returning();
+      return row;
+    });
+
+    if (!updated) {
+      return res.status(404).json({ error: "Knowledge gap not found" });
+    }
 
     try {
       emitActivityEvent({
         projectId,
         type: "handoff",
-        title: "Knowledge Gap Resolved",
-        detail: `Resolved query: "${(updated.questionText || "").slice(0, 50)}"`,
-        metadata: { gapId: updated.id }
+        title: desiredResolved ? "Knowledge Gap Resolved" : "Knowledge Gap Reopened",
+        detail: `${desiredResolved ? "Resolved" : "Reopened"} query: "${(updated.questionText || "").slice(0, 50)}"`,
+        metadata: { gapId: updated.id, isResolved: desiredResolved }
       });
+      activityBus.emitMetricsUpdate(projectId, "knowledge_gap_updated");
     } catch (err) {
       req.log.warn({ err }, "Failed to emit gap resolution activity");
     }
 
-    res.json(updated);
+    return res.json(updated);
   } catch (error) {
     req.log.error(error, "Failed to resolve knowledge gap");
     res.status(500).json({ error: "Failed to resolve knowledge gap" });
@@ -1444,7 +2086,11 @@ router.get("/context-settings", entitlementGuard(), async (req: any, res: Respon
       }
     }
 
-    return res.json(settings || defaultSettings);
+    const responseSettings = settings || defaultSettings;
+    return res.json({
+      ...responseSettings,
+      contactSharingPolicy: (responseSettings as any)?.appearance?.contactSharingPolicy || {},
+    });
   } catch (error: any) {
     req.log.error(error, "GET /context-settings error");
     return res.status(500).json({ 

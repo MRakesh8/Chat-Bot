@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "../../contexts/AuthContext";
 import { useAuthFetch } from "@/hooks/use-auth-fetch";
@@ -22,6 +22,7 @@ import {
   RefreshCw,
   Download,
   TrendingUp,
+  TrendingDown,
   Radio,
   Plus,
   Search,
@@ -42,15 +43,14 @@ import {
   VolumeX,
   Target,
   ThumbsUp,
-  ThumbsDown,
   Clock,
-  ShieldCheck,
-  Phone,
-  Mail,
-  Filter,
   CheckCheck,
   PieChart,
-  ArrowUpRight
+  Cpu,
+  Copy,
+  RotateCcw,
+  GitBranch,
+  Eraser
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -68,25 +68,58 @@ import {
 } from "recharts";
 import { toast } from "sonner";
 
-export function Analytics({ 
+function DeltaBadge({ delta }: { delta: number | null | undefined }) {
+  if (delta === null || delta === undefined || Number.isNaN(delta)) return null;
+  const isPositive = delta > 0;
+  const isNegative = delta < 0;
+  return (
+    <span
+      className={`inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.2 rounded-full ${
+        isPositive
+          ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+          : isNegative
+          ? "bg-rose-500/15 text-rose-600 dark:text-rose-400"
+          : "bg-muted text-muted-foreground"
+      }`}
+    >
+      {isPositive ? <TrendingUp className="w-2.5 h-2.5" /> : isNegative ? <TrendingDown className="w-2.5 h-2.5" /> : null}
+      {isPositive ? `+${delta}%` : `${delta}%`}
+    </span>
+  );
+}
+
+export function Analytics({
   projectId,
   onSelectTab
-}: { 
+}: {
   projectId: string;
   onSelectTab?: (tab: string, subtab?: string, options?: { pushHistory?: boolean }) => void;
 }) {
-  const { session } = useAuth();
+  useAuth();
   const authFetch = useAuthFetch();
   const queryClient = useQueryClient();
   const [timeframe, setTimeframe] = useState<"24h" | "7d" | "30d" | "90d" | "all">("7d");
+  const [activeInnerTab, setActiveInnerTab] = useState("overview");
   const [isLive, setIsLive] = useState(true);
-  const [streamStatus, setStreamStatus] = useState<"connected" | "connecting" | "paused">("connecting");
+  const [streamStatus, setStreamStatus] = useState<"connected" | "connecting" | "reconnecting" | "paused">("connecting");
   const [liveActiveNow, setLiveActiveNow] = useState<number | null>(null);
+  const [liveCounters, setLiveCounters] = useState<{
+    totalSessions?: number;
+    totalMsgs?: number;
+    totalLeads?: number;
+    unresolvedGaps?: number;
+  } | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(false);
   const [realtimeActivities, setRealtimeActivities] = useState<any[]>([]);
   const [lastRefetchedAt, setLastRefetchedAt] = useState<Date>(new Date());
   const [secondsSinceSync, setSecondsSinceSync] = useState(0);
   const [livePulseFlash, setLivePulseFlash] = useState(false);
+  const soundEnabledRef = useRef(soundEnabled);
+  const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
 
   // Filters & State
   const [leadSearch, setLeadSearch] = useState("");
@@ -111,9 +144,15 @@ export function Analytics({
 
   const [editingLead, setEditingLead] = useState<any | null>(null);
 
+  const triggerPulseFlash = useCallback(() => {
+    setLivePulseFlash(true);
+    if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
+    pulseTimerRef.current = setTimeout(() => setLivePulseFlash(false), 1200);
+  }, []);
+
   // Audio Chime on live event arrival
-  const playChime = () => {
-    if (!soundEnabled || typeof window === "undefined") return;
+  const playChime = useCallback(() => {
+    if (!soundEnabledRef.current || typeof window === "undefined") return;
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return;
@@ -130,7 +169,7 @@ export function Analytics({
       osc.start();
       osc.stop(ctx.currentTime + 0.18);
     } catch {}
-  };
+  }, []);
 
   // Upgraded Analytics Query
   const {
@@ -149,8 +188,19 @@ export function Analytics({
       return res.json();
     },
     enabled: !!projectId,
-    refetchInterval: isLive && streamStatus !== "connected" ? 4000 : false, // Fallback polling if SSE is disconnected
+    refetchInterval: isLive
+      ? streamStatus === "connected"
+        ? 30000 // Safety net sync even while SSE is healthy
+        : 4000 // Fast fallback polling when SSE is reconnecting/paused
+      : false,
   });
+
+  // Reset per-project live state when switching projects
+  useEffect(() => {
+    setRealtimeActivities([]);
+    setLiveActiveNow(null);
+    setLiveCounters(null);
+  }, [projectId]);
 
   // Live Timer: seconds since last sync
   useEffect(() => {
@@ -160,7 +210,7 @@ export function Analytics({
     return () => clearInterval(timer);
   }, [lastRefetchedAt]);
 
-  // Connect to SSE Activity & Analytics Real-time Stream
+  // Connect to SSE Activity & Analytics Real-time Stream with resilient auto-reconnect
   useEffect(() => {
     if (!projectId || !isLive) {
       setStreamStatus("paused");
@@ -168,11 +218,39 @@ export function Analytics({
     }
 
     let isMounted = true;
-    const controller = new AbortController();
+    let activeController: AbortController | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let invalidateTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryAttempt = 0;
+
+    const scheduleAnalyticsInvalidation = () => {
+      if (invalidateTimer) return;
+      invalidateTimer = setTimeout(() => {
+        invalidateTimer = null;
+        if (!isMounted) return;
+        queryClient.invalidateQueries({ queryKey: ["widget-analytics", projectId] });
+        setLastRefetchedAt(new Date());
+      }, 200);
+    };
+
+    const scheduleReconnect = () => {
+      if (!isMounted) return;
+      setStreamStatus("reconnecting");
+      const delayMs = Math.min(15000, 1000 * Math.pow(2, Math.min(retryAttempt, 4)));
+      retryAttempt += 1;
+      reconnectTimer = setTimeout(() => {
+        if (isMounted) connectStream();
+      }, delayMs);
+    };
 
     async function connectStream() {
+      if (!isMounted) return;
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+
       try {
-        setStreamStatus("connecting");
+        setStreamStatus(retryAttempt > 0 ? "reconnecting" : "connecting");
         const streamUrl = apiUrl(`/api/projects/${projectId}/widget/analytics/stream`);
         const res = await authFetch(streamUrl, {
           signal: controller.signal,
@@ -180,11 +258,14 @@ export function Analytics({
         });
 
         if (!res.ok || !res.body) {
-          if (isMounted) setStreamStatus("paused");
+          scheduleReconnect();
           return;
         }
 
-        if (isMounted) setStreamStatus("connected");
+        if (isMounted) {
+          setStreamStatus("connected");
+          retryAttempt = 0;
+        }
 
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
@@ -211,26 +292,33 @@ export function Analytics({
                   if (typeof eventData.activeNow === "number") {
                     setLiveActiveNow(eventData.activeNow);
                   }
+                  if (eventData.counters) {
+                    setLiveCounters(eventData.counters);
+                  }
+                  if (eventData.changed) {
+                    triggerPulseFlash();
+                    scheduleAnalyticsInvalidation();
+                  }
+                } else if (eventData.type === "metrics_invalidate") {
+                  triggerPulseFlash();
+                  scheduleAnalyticsInvalidation();
                 } else if (eventData.type === "activity" && eventData.data) {
                   const act = eventData.data;
                   setRealtimeActivities((prev) => {
                     const filtered = prev.filter((p) => p.id !== act.id);
-                    return [act, ...filtered].slice(0, 50);
+                    return [act, ...filtered].slice(0, 60);
                   });
 
-                  setLivePulseFlash(true);
-                  setTimeout(() => setLivePulseFlash(false), 1200);
+                  triggerPulseFlash();
 
-                  if (act.type === "lead" || act.type === "message" || act.type === "feedback") {
+                  if (act.type === "lead" || act.type === "message" || act.type === "feedback" || act.type === "handoff") {
                     playChime();
-                    if (act.type === "lead") {
+                    if (act.type === "lead" && !String(act.title || "").startsWith("Lead Updated") && !String(act.title || "").startsWith("Lead Removed")) {
                       toast.success(act.title || "Live Lead Alert: Contact captured!");
                     }
                   }
 
-                  // Instantly invalidate queries to update all KPI counters & charts
-                  queryClient.invalidateQueries({ queryKey: ["widget-analytics", projectId] });
-                  setLastRefetchedAt(new Date());
+                  scheduleAnalyticsInvalidation();
                 }
               } catch {
                 // Ignore parse errors on malformed chunks
@@ -238,20 +326,37 @@ export function Analytics({
             }
           }
         }
+
+        if (isMounted && !controller.signal.aborted) {
+          scheduleReconnect();
+        }
       } catch (err: any) {
-        if (err.name !== "AbortError" && isMounted) {
-          setStreamStatus("paused");
+        if (err?.name !== "AbortError" && isMounted) {
+          scheduleReconnect();
         }
       }
     }
 
     connectStream();
 
+    const handleVisibilityOrFocus = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      queryClient.invalidateQueries({ queryKey: ["widget-analytics", projectId] });
+      setLastRefetchedAt(new Date());
+    };
+
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+
     return () => {
       isMounted = false;
-      controller.abort();
+      activeController?.abort();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (invalidateTimer) clearTimeout(invalidateTimer);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
     };
-  }, [projectId, isLive]);
+  }, [projectId, isLive, queryClient, playChime, triggerPulseFlash]);
 
   // Add Lead Mutation
   const addLeadMutation = useMutation({
@@ -312,21 +417,24 @@ export function Analytics({
     }
   });
 
-  // Resolve Knowledge Gap Mutation
+  // Resolve or Reopen Knowledge Gap Mutation
   const resolveGapMutation = useMutation({
-    mutationFn: async (gapId: string) => {
+    mutationFn: async (arg: string | { gapId: string; isResolved: boolean }) => {
+      const gapId = typeof arg === "string" ? arg : arg.gapId;
+      const isResolved = typeof arg === "string" ? true : arg.isResolved;
       const res = await authFetch(apiUrl(`/api/projects/${projectId}/widget/unanswered-questions/${gapId}/resolve`), {
         method: "PATCH",
+        body: JSON.stringify({ isResolved }),
       });
-      if (!res.ok) throw new Error("Failed to resolve knowledge gap");
+      if (!res.ok) throw new Error("Failed to update knowledge gap");
       return res.json();
     },
-    onSuccess: () => {
-      toast.success("Knowledge gap marked as resolved!");
+    onSuccess: (updated) => {
+      toast.success(updated?.isResolved === false ? "Knowledge gap reopened." : "Knowledge gap marked as resolved!");
       queryClient.invalidateQueries({ queryKey: ["widget-analytics", projectId] });
     },
     onError: (err: any) => {
-      toast.error(err.message || "Error resolving question");
+      toast.error(err.message || "Error updating question");
     }
   });
 
@@ -387,6 +495,27 @@ export function Analytics({
     toast.success(`Exported ${leads.length} leads safely to CSV.`);
   };
 
+  const rawTimeSeries = analyticsData?.timeSeries || [];
+  const timeSeries = useMemo(() => {
+    if (timeframe !== "24h") return rawTimeSeries;
+    return rawTimeSeries.map((pt: any) => {
+      if (!pt.rawDate) return pt;
+      const parsed = new Date(pt.rawDate);
+      if (Number.isNaN(parsed.getTime())) return pt;
+      const localLabel = `${parsed.getHours().toString().padStart(2, "0")}:00`;
+      return { ...pt, date: localLabel };
+    });
+  }, [rawTimeSeries, timeframe]);
+
+  const topQuestions = analyticsData?.topQuestions || [];
+  const faqCategories = useMemo(() => {
+    const cats = new Set<string>();
+    for (const q of topQuestions) {
+      if (q.category) cats.add(q.category);
+    }
+    return ["ALL", ...Array.from(cats)];
+  }, [topQuestions]);
+
   if (isLoadingAnalytics && !analyticsData) {
     return (
       <div className="flex flex-col items-center justify-center p-16 space-y-4">
@@ -396,40 +525,82 @@ export function Analytics({
     );
   }
 
-  const summary = analyticsData?.summary || {
+  const baseSummary = analyticsData?.summary || {
     totalConversations: analyticsData?.totalConversations || 0,
     totalMessages: analyticsData?.totalMessages || 0,
     uniqueVisitors: analyticsData?.uniqueVisitors || 0,
     tokenUsage: analyticsData?.tokenUsage || 0,
+    promptTokens: 0,
+    completionTokens: 0,
     aiCost: analyticsData?.aiCost || "0.0000",
-    avgResponseTimeMs: analyticsData?.avgResponseTimeMs || 350,
+    avgResponseTimeMs: analyticsData?.avgResponseTimeMs || 0,
+    p95ResponseTimeMs: analyticsData?.p95ResponseTimeMs || 0,
     capturedLeads: analyticsData?.leads?.length || 0,
+    leadsInWindow: analyticsData?.leads?.length || 0,
     highIntentLeads: 0,
     conversionRate: "0.0",
     avgMessagesPerConv: "0.0",
     activeToday: 0,
     activeNow: 0,
-    satisfactionRate: 98,
-    resolutionRate: 96,
+    satisfactionRate: 100,
+    resolutionRate: 100,
     pipeline: { NEW: 0, CONTACTED: 0, QUALIFIED: 0, CONVERTED: 0, LOST: 0 },
     intents: { pricing: 0, demo: 0, sales: 0, support: 0, general: 0 }
   };
 
-  const timeSeries = analyticsData?.timeSeries || [];
-  const topQuestions = analyticsData?.topQuestions || [];
+  // Instant live counter merge for all-time / immediate feedback before refetch completes
+  const summary = {
+    ...baseSummary,
+    totalConversations:
+      timeframe === "all" && typeof liveCounters?.totalSessions === "number"
+        ? Math.max(baseSummary.totalConversations, liveCounters.totalSessions)
+        : baseSummary.totalConversations,
+    totalMessages:
+      timeframe === "all" && typeof liveCounters?.totalMsgs === "number"
+        ? Math.max(baseSummary.totalMessages, liveCounters.totalMsgs)
+        : baseSummary.totalMessages,
+    capturedLeads:
+      typeof liveCounters?.totalLeads === "number"
+        ? Math.max(baseSummary.capturedLeads, liveCounters.totalLeads)
+        : baseSummary.capturedLeads,
+  };
+
+  const comparison = analyticsData?.comparison || null;
+  const channelBreakdown = analyticsData?.channelBreakdown || {
+    website: { messages: summary.totalMessages, conversations: summary.totalConversations, percentage: summary.totalMessages > 0 ? 100 : 0 },
+    whatsapp: { messages: 0, conversations: 0, percentage: 0 },
+  };
+  const modelBreakdown = analyticsData?.modelBreakdown || [];
   const unansweredQuestions = analyticsData?.unansweredQuestions || [];
-  const csat = analyticsData?.csat || { score: summary.satisfactionRate || 98, totalLikes: 0, totalDislikes: 0, totalFeedback: 0 };
+  const openGapsCount =
+    typeof liveCounters?.unresolvedGaps === "number"
+      ? liveCounters.unresolvedGaps
+      : unansweredQuestions.filter((q: any) => !q.isResolved).length;
+
+  const csat = analyticsData?.csat || {
+    score: summary.satisfactionRate ?? 100,
+    hasFeedback: false,
+    totalLikes: 0,
+    totalDislikes: 0,
+    totalFeedback: 0
+  };
   const pipeline = analyticsData?.pipeline || summary.pipeline || { NEW: 0, CONTACTED: 0, QUALIFIED: 0, CONVERTED: 0, LOST: 0 };
   const intentDistribution = analyticsData?.intentDistribution || summary.intents || { pricing: 0, demo: 0, sales: 0, support: 0, general: 0 };
   const peakHours = analyticsData?.peakHours || [];
+  const peakHourEntry = peakHours.reduce(
+    (best: any, cur: any) => (!best || (cur.messages || 0) > (best.messages || 0) ? cur : best),
+    null
+  );
+
   const conversionFunnel = analyticsData?.conversionFunnel || [
     { stage: "Website Visitors", count: summary.uniqueVisitors, dropoff: "100%" },
     { stage: "Started Chats", count: summary.totalConversations, dropoff: summary.uniqueVisitors > 0 ? `${Math.round((summary.totalConversations / Math.max(1, summary.uniqueVisitors)) * 100)}%` : "0%" },
-    { stage: "Engaged Conversations", count: Math.floor(summary.totalConversations * 0.8), dropoff: "80%" },
-    { stage: "Captured Leads", count: summary.capturedLeads, dropoff: `${summary.conversionRate}%` },
+    { stage: "Engaged Conversations", count: summary.totalConversations, dropoff: summary.totalConversations > 0 ? "100%" : "0%" },
+    { stage: "Captured Leads", count: summary.leadsInWindow ?? summary.capturedLeads, dropoff: `${summary.conversionRate}%` },
     { stage: "High-Intent Deals", count: summary.highIntentLeads, dropoff: summary.capturedLeads > 0 ? `${Math.round((summary.highIntentLeads / Math.max(1, summary.capturedLeads)) * 100)}%` : "0%" },
     { stage: "Converted Customers", count: pipeline.CONVERTED || 0, dropoff: "—" }
   ];
+  const funnelMax = Math.max(1, ...conversionFunnel.map((s: any) => Number(s.count || 0)));
 
   // Combined Deduplicated Real-time Live Activities
   const combinedActivities = [
@@ -483,6 +654,24 @@ export function Analytics({
   });
 
   const activeNowDisplay = liveActiveNow ?? summary.activeNow ?? 0;
+  const latestLiveEvent = combinedActivities[0] || null;
+  const totalPipelineLeads = Math.max(
+    1,
+    (Object.values(pipeline) as any[]).reduce<number>((acc, v) => acc + Number(v || 0), 0)
+  );
+  const totalIntentsCount = Math.max(
+    1,
+    (Object.values(intentDistribution) as any[]).reduce<number>((acc, v) => acc + Number(v || 0), 0)
+  );
+
+  const latencyHealth =
+    summary.avgResponseTimeMs <= 0
+      ? { label: "Awaiting traffic", color: "text-muted-foreground" }
+      : summary.avgResponseTimeMs < 1200
+      ? { label: "Fast & Healthy", color: "text-emerald-600 dark:text-emerald-400" }
+      : summary.avgResponseTimeMs < 2500
+      ? { label: "Moderate Latency", color: "text-amber-600 dark:text-amber-400" }
+      : { label: "Elevated Latency", color: "text-rose-600 dark:text-rose-400" };
 
   return (
     <div className="space-y-6 mt-6">
@@ -520,10 +709,14 @@ export function Analytics({
           <Badge
             variant="outline"
             className={`text-[10px] font-mono transition-all duration-300 ${
-              livePulseFlash ? "bg-emerald-500/30 text-emerald-600 border-emerald-500 scale-105" : "text-muted-foreground"
+              livePulseFlash ? "bg-emerald-500/25 text-emerald-600 dark:text-emerald-400 border-emerald-500 scale-105" : "text-muted-foreground"
             }`}
           >
-            {secondsSinceSync === 0 ? "Synced just now" : `Synced ${secondsSinceSync}s ago`}
+            {isFetchingAnalytics
+              ? "Syncing live..."
+              : secondsSinceSync <= 1
+              ? "Synced just now"
+              : `Synced ${secondsSinceSync}s ago`}
           </Badge>
         </div>
       </div>
@@ -542,7 +735,7 @@ export function Analytics({
                 className={`text-xs px-2.5 py-0.5 flex items-center gap-1.5 transition-all ${
                   isLive && streamStatus === "connected"
                     ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
-                    : streamStatus === "connecting"
+                    : streamStatus === "connecting" || streamStatus === "reconnecting"
                     ? "bg-amber-500/15 text-amber-600 border-amber-500/30"
                     : "bg-muted text-muted-foreground"
                 }`}
@@ -551,13 +744,15 @@ export function Analytics({
                   className={`w-2 h-2 rounded-full ${
                     isLive && streamStatus === "connected"
                       ? "bg-emerald-500 animate-pulse"
-                      : streamStatus === "connecting"
+                      : streamStatus === "connecting" || streamStatus === "reconnecting"
                       ? "bg-amber-500 animate-ping"
                       : "bg-muted-foreground"
                   }`}
                 />
                 {isLive && streamStatus === "connected"
                   ? "LIVE INSTANT SYNC ACTIVE"
+                  : streamStatus === "reconnecting"
+                  ? "RECONNECTING STREAM..."
                   : streamStatus === "connecting"
                   ? "CONNECTING STREAM..."
                   : "STREAM PAUSED"}
@@ -571,7 +766,7 @@ export function Analytics({
               )}
             </div>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Zero-latency real-time telemetry • Updated {lastRefetchedAt.toLocaleTimeString()}
+              Zero-latency real-time telemetry across Web Widget & WhatsApp • Updated {lastRefetchedAt.toLocaleTimeString()}
             </p>
           </div>
         </div>
@@ -653,10 +848,42 @@ export function Analytics({
         </div>
       </div>
 
+      {/* Live Event Ticker Strip */}
+      {isLive && latestLiveEvent && (
+        <div
+          className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-2.5 rounded-xl border text-xs transition-all duration-300 ${
+            livePulseFlash
+              ? "bg-emerald-500/10 border-emerald-500/40 shadow-xs"
+              : "bg-muted/30 border-border/80"
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
+              Latest Live Event
+            </span>
+            <span className="font-semibold text-foreground truncate">{latestLiveEvent.title}</span>
+            <span className="text-muted-foreground truncate hidden md:inline">— {latestLiveEvent.detail}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-[10px] text-muted-foreground font-mono">
+              {new Date(latestLiveEvent.timestamp).toLocaleTimeString()}
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveInnerTab("live-feed")}
+              className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+            >
+              Open Live Stream →
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Upgraded KPI Cards Grid (8 Scorecards) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8 gap-3">
         {/* 1. Conversations Card */}
-        <Card className="bg-card border-border hover:border-primary/40 transition-all shadow-2xs">
+        <Card className={`bg-card border-border hover:border-primary/40 transition-all shadow-2xs ${livePulseFlash ? "ring-1 ring-emerald-500/30" : ""}`}>
           <CardContent className="p-3.5 space-y-1.5">
             <div className="flex items-center justify-between text-muted-foreground">
               <span className="text-[11px] font-medium">Conversations</span>
@@ -665,7 +892,10 @@ export function Analytics({
               </div>
             </div>
             <div>
-              <div className="text-xl font-bold text-foreground">{summary.totalConversations.toLocaleString()}</div>
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-xl font-bold text-foreground">{summary.totalConversations.toLocaleString()}</span>
+                <DeltaBadge delta={comparison?.conversationsDeltaPct} />
+              </div>
               <p className="text-[10px] text-muted-foreground mt-0.5 flex items-center gap-1 truncate">
                 <TrendingUp className="w-2.5 h-2.5 text-emerald-500 shrink-0" />
                 <span>Today: {summary.activeToday}</span>
@@ -675,7 +905,7 @@ export function Analytics({
         </Card>
 
         {/* 2. Total Messages Card */}
-        <Card className="bg-card border-border hover:border-primary/40 transition-all shadow-2xs">
+        <Card className={`bg-card border-border hover:border-primary/40 transition-all shadow-2xs ${livePulseFlash ? "ring-1 ring-emerald-500/30" : ""}`}>
           <CardContent className="p-3.5 space-y-1.5">
             <div className="flex items-center justify-between text-muted-foreground">
               <span className="text-[11px] font-medium">Total Messages</span>
@@ -684,7 +914,10 @@ export function Analytics({
               </div>
             </div>
             <div>
-              <div className="text-xl font-bold text-foreground">{summary.totalMessages.toLocaleString()}</div>
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-xl font-bold text-foreground">{summary.totalMessages.toLocaleString()}</span>
+                <DeltaBadge delta={comparison?.messagesDeltaPct} />
+              </div>
               <p className="text-[10px] text-muted-foreground mt-0.5 truncate">
                 Avg {summary.avgMessagesPerConv} / conv
               </p>
@@ -693,7 +926,7 @@ export function Analytics({
         </Card>
 
         {/* 3. Unique Visitors Card */}
-        <Card className="bg-card border-border hover:border-primary/40 transition-all shadow-2xs">
+        <Card className={`bg-card border-border hover:border-primary/40 transition-all shadow-2xs ${livePulseFlash ? "ring-1 ring-emerald-500/30" : ""}`}>
           <CardContent className="p-3.5 space-y-1.5">
             <div className="flex items-center justify-between text-muted-foreground">
               <span className="text-[11px] font-medium">Unique Visitors</span>
@@ -702,7 +935,10 @@ export function Analytics({
               </div>
             </div>
             <div>
-              <div className="text-xl font-bold text-foreground">{summary.uniqueVisitors.toLocaleString()}</div>
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-xl font-bold text-foreground">{summary.uniqueVisitors.toLocaleString()}</span>
+                <DeltaBadge delta={comparison?.visitorsDeltaPct} />
+              </div>
               <p className="text-[10px] text-muted-foreground mt-0.5 truncate">
                 Conv: <span className="font-semibold text-emerald-600 dark:text-emerald-400">{summary.conversionRate}%</span>
               </p>
@@ -711,7 +947,7 @@ export function Analytics({
         </Card>
 
         {/* 4. Captured Leads Card */}
-        <Card className="bg-card border-border hover:border-primary/40 transition-all shadow-2xs">
+        <Card className={`bg-card border-border hover:border-primary/40 transition-all shadow-2xs ${livePulseFlash ? "ring-1 ring-emerald-500/30" : ""}`}>
           <CardContent className="p-3.5 space-y-1.5">
             <div className="flex items-center justify-between text-muted-foreground">
               <span className="text-[11px] font-medium">Captured Leads</span>
@@ -720,7 +956,10 @@ export function Analytics({
               </div>
             </div>
             <div>
-              <div className="text-xl font-bold text-foreground">{summary.capturedLeads.toLocaleString()}</div>
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-xl font-bold text-foreground">{summary.capturedLeads.toLocaleString()}</span>
+                <DeltaBadge delta={comparison?.leadsDeltaPct} />
+              </div>
               <p className="text-[10px] text-muted-foreground mt-0.5 truncate">
                 High-Intent: <span className="font-semibold text-emerald-600 dark:text-emerald-400">{summary.highIntentLeads}</span>
               </p>
@@ -738,9 +977,9 @@ export function Analytics({
               </div>
             </div>
             <div>
-              <div className="text-xl font-bold text-foreground">{summary.resolutionRate || 96}%</div>
+              <div className="text-xl font-bold text-foreground">{summary.resolutionRate ?? 100}%</div>
               <p className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5 truncate font-medium">
-                {unansweredQuestions.filter((q: any) => !q.isResolved).length} open gaps
+                {openGapsCount} open gap{openGapsCount === 1 ? "" : "s"}
               </p>
             </div>
           </CardContent>
@@ -756,9 +995,11 @@ export function Analytics({
               </div>
             </div>
             <div>
-              <div className="text-xl font-bold text-foreground">{csat.score}%</div>
+              <div className="text-xl font-bold text-foreground">
+                {csat.hasFeedback ? `${csat.score}%` : "—"}
+              </div>
               <p className="text-[10px] text-muted-foreground mt-0.5 truncate">
-                {csat.totalLikes} 👍 / {csat.totalDislikes} 👎
+                {csat.hasFeedback ? `${csat.totalLikes} 👍 / ${csat.totalDislikes} 👎` : "No ratings yet"}
               </p>
             </div>
           </CardContent>
@@ -776,7 +1017,7 @@ export function Analytics({
             <div>
               <div className="text-xl font-bold text-foreground">${summary.aiCost}</div>
               <p className="text-[10px] text-muted-foreground mt-0.5 truncate">
-                {summary.tokenUsage.toLocaleString()} tokens
+                {Number(summary.tokenUsage || 0).toLocaleString()} tokens
               </p>
             </div>
           </CardContent>
@@ -792,10 +1033,12 @@ export function Analytics({
               </div>
             </div>
             <div>
-              <div className="text-xl font-bold text-foreground">{summary.avgResponseTimeMs} ms</div>
-              <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium mt-0.5 flex items-center gap-1 truncate">
+              <div className="text-xl font-bold text-foreground">
+                {summary.avgResponseTimeMs > 0 ? `${summary.avgResponseTimeMs} ms` : "—"}
+              </div>
+              <p className={`text-[10px] font-medium mt-0.5 flex items-center gap-1 truncate ${latencyHealth.color}`}>
                 <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
-                <span>Fast & Healthy</span>
+                <span>{latencyHealth.label}</span>
               </p>
             </div>
           </CardContent>
@@ -823,7 +1066,7 @@ export function Analytics({
           </div>
         </CardHeader>
         <CardContent>
-          <Tabs defaultValue="overview" className="w-full">
+          <Tabs value={activeInnerTab} onValueChange={setActiveInnerTab} className="w-full">
             <TabsList className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 w-full bg-muted p-1 rounded-xl mb-6">
               <TabsTrigger value="overview" className="gap-1.5 text-xs">
                 <BarChart2 className="w-3.5 h-3.5" />
@@ -877,18 +1120,76 @@ export function Analytics({
                 </CardHeader>
                 <CardContent className="pt-2">
                   <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-                    {conversionFunnel.map((step: any, idx: number) => (
-                      <div key={step.stage} className="p-3 rounded-xl border border-border bg-muted/20 relative group hover:border-primary/40 transition-all">
-                        <div className="flex items-center justify-between text-[10px] text-muted-foreground mb-1">
-                          <span className="font-semibold uppercase tracking-wider">Step {idx + 1}</span>
-                          <span className="font-bold text-foreground">{step.dropoff}</span>
+                    {conversionFunnel.map((step: any, idx: number) => {
+                      const pctWidth = Math.max(4, Math.min(100, Math.round((Number(step.count || 0) / funnelMax) * 100)));
+                      return (
+                        <div key={step.stage} className="p-3 rounded-xl border border-border bg-muted/20 relative group hover:border-primary/40 transition-all space-y-2">
+                          <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+                            <span className="font-semibold uppercase tracking-wider">Step {idx + 1}</span>
+                            <span className="font-bold text-foreground">{step.dropoff}</span>
+                          </div>
+                          <div className="text-xl font-bold text-foreground">{Number(step.count || 0).toLocaleString()}</div>
+                          <div className="h-1.5 w-full bg-muted rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-emerald-500/80 rounded-full transition-all duration-500"
+                              style={{ width: `${Number(step.count || 0) > 0 ? pctWidth : 0}%` }}
+                            />
+                          </div>
+                          <div className="text-[11px] text-muted-foreground font-medium truncate" title={step.stage}>
+                            {step.stage}
+                          </div>
                         </div>
-                        <div className="text-xl font-bold text-foreground">{step.count.toLocaleString()}</div>
-                        <div className="text-[11px] text-muted-foreground font-medium truncate mt-0.5" title={step.stage}>
-                          {step.stage}
+                      );
+                    })}
+                  </div>
+                </CardContent>
+              </Card>
+
+              {/* Lead Pipeline Velocity Summary */}
+              <Card className="bg-card border-border shadow-xs">
+                <CardHeader className="pb-2">
+                  <div className="flex items-center justify-between">
+                    <CardTitle className="text-sm font-medium flex items-center gap-2">
+                      <GitBranch className="w-4 h-4 text-primary" />
+                      CRM Lead Pipeline Distribution
+                    </CardTitle>
+                    <button
+                      type="button"
+                      onClick={() => setActiveInnerTab("leads")}
+                      className="text-xs text-primary hover:underline font-semibold cursor-pointer"
+                    >
+                      Manage Leads →
+                    </button>
+                  </div>
+                </CardHeader>
+                <CardContent className="pt-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                    {(["NEW", "CONTACTED", "QUALIFIED", "CONVERTED", "LOST"] as const).map((stage) => {
+                      const count = Number((pipeline as any)[stage] || 0);
+                      const pct = Math.round((count / totalPipelineLeads) * 100);
+                      const barClass =
+                        stage === "CONVERTED"
+                          ? "bg-emerald-500"
+                          : stage === "QUALIFIED"
+                          ? "bg-blue-500"
+                          : stage === "CONTACTED"
+                          ? "bg-violet-500"
+                          : stage === "NEW"
+                          ? "bg-amber-500"
+                          : "bg-rose-500";
+                      return (
+                        <div key={stage} className="p-3 rounded-xl border border-border bg-muted/20 space-y-1.5">
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="font-semibold text-muted-foreground">{stage}</span>
+                            <span className="font-mono text-foreground">{count > 0 ? `${pct}%` : "0%"}</span>
+                          </div>
+                          <div className="text-lg font-bold text-foreground">{count}</div>
+                          <div className="h-1.5 w-full bg-muted rounded-full overflow-hidden">
+                            <div className={`h-full rounded-full transition-all duration-500 ${barClass}`} style={{ width: `${count > 0 ? Math.max(6, pct) : 0}%` }} />
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </CardContent>
               </Card>
@@ -923,9 +1224,9 @@ export function Analytics({
                             </defs>
                             <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
                             <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                            <YAxis tick={{ fontSize: 11 }} />
+                            <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
                             <Tooltip
-                              contentStyle={{ backgroundColor: "rgba(15, 23, 42, 0.9)", borderColor: "#334155", borderRadius: "8px", color: "#fff", fontSize: "12px" }}
+                              contentStyle={{ backgroundColor: "rgba(15, 23, 42, 0.92)", borderColor: "#334155", borderRadius: "8px", color: "#fff", fontSize: "12px" }}
                             />
                             <Legend wrapperStyle={{ fontSize: "12px", paddingTop: "8px" }} />
                             <Area type="monotone" dataKey="conversations" name="Conversations" stroke="#8B5CF6" strokeWidth={2} fillOpacity={1} fill="url(#colorConv)" />
@@ -947,7 +1248,9 @@ export function Analytics({
                         <Zap className="w-4 h-4 text-amber-500" />
                         Token Usage & AI Cost Breakdown
                       </span>
-                      <Badge variant="outline" className="text-[10px]">Gemini Models</Badge>
+                      <Badge variant="outline" className="text-[10px]">
+                        ${summary.aiCost} Est.
+                      </Badge>
                     </CardTitle>
                   </CardHeader>
                   <CardContent className="pt-4">
@@ -959,11 +1262,14 @@ export function Analytics({
                             <XAxis dataKey="date" tick={{ fontSize: 11 }} />
                             <YAxis tick={{ fontSize: 11 }} />
                             <Tooltip
-                              formatter={(value: any, name: any) => [
-                                name === "Token Usage" ? Number(value).toLocaleString() : `$${Number(value).toFixed(4)}`,
-                                name
-                              ]}
-                              contentStyle={{ backgroundColor: "rgba(15, 23, 42, 0.9)", borderColor: "#334155", borderRadius: "8px", color: "#fff", fontSize: "12px" }}
+                              formatter={(value: any, name: any, item: any) => {
+                                if (name === "Token Usage") {
+                                  const cost = item?.payload?.aiCost ?? 0;
+                                  return [`${Number(value).toLocaleString()} tokens ($${Number(cost).toFixed(4)})`, name];
+                                }
+                                return [`$${Number(value).toFixed(4)}`, name];
+                              }}
+                              contentStyle={{ backgroundColor: "rgba(15, 23, 42, 0.92)", borderColor: "#334155", borderRadius: "8px", color: "#fff", fontSize: "12px" }}
                             />
                             <Legend wrapperStyle={{ fontSize: "12px", paddingTop: "8px" }} />
                             <Bar dataKey="tokenUsage" name="Token Usage" fill="#3B82F6" radius={[4, 4, 0, 0]} />
@@ -980,10 +1286,22 @@ export function Analytics({
               {/* Latency Trend */}
               <Card className="bg-card border-border shadow-xs">
                 <CardHeader className="pb-2">
-                  <CardTitle className="text-sm font-medium flex items-center gap-2">
-                    <Activity className="w-4 h-4 text-cyan-500" />
-                    Response Latency Trend (ms)
-                  </CardTitle>
+                  <div className="flex items-center justify-between">
+                    <CardTitle className="text-sm font-medium flex items-center gap-2">
+                      <Activity className="w-4 h-4 text-cyan-500" />
+                      Response Latency Trend (ms)
+                    </CardTitle>
+                    <div className="flex items-center gap-2">
+                      {summary.p95ResponseTimeMs > 0 && (
+                        <Badge variant="outline" className="text-[10px] font-mono">
+                          P95: {summary.p95ResponseTimeMs} ms
+                        </Badge>
+                      )}
+                      <Badge variant="outline" className={`text-[10px] ${latencyHealth.color}`}>
+                        {latencyHealth.label}
+                      </Badge>
+                    </div>
+                  </div>
                 </CardHeader>
                 <CardContent className="pt-4">
                   <div className="h-[200px] w-full">
@@ -991,10 +1309,10 @@ export function Analytics({
                       <LineChart data={timeSeries} margin={{ top: 10, right: 20, left: -20, bottom: 0 }}>
                         <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
                         <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                        <YAxis tick={{ fontSize: 11 }} domain={[200, 'auto']} />
+                        <YAxis tick={{ fontSize: 11 }} domain={[0, "auto"]} />
                         <Tooltip
                           formatter={(value: any) => [`${value} ms`, "Avg Response Time"]}
-                          contentStyle={{ backgroundColor: "rgba(15, 23, 42, 0.9)", borderColor: "#334155", borderRadius: "8px", color: "#fff", fontSize: "12px" }}
+                          contentStyle={{ backgroundColor: "rgba(15, 23, 42, 0.92)", borderColor: "#334155", borderRadius: "8px", color: "#fff", fontSize: "12px" }}
                         />
                         <Line type="monotone" dataKey="responseTimeMs" name="Avg Response Time (ms)" stroke="#06B6D4" strokeWidth={2.5} dot={{ r: 3 }} />
                       </LineChart>
@@ -1011,7 +1329,19 @@ export function Analytics({
                   <h3 className="text-sm font-semibold text-foreground">Frequently Asked Questions</h3>
                   <p className="text-xs text-muted-foreground">User queries normalized and clustered by frequency.</p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select value={faqCategoryFilter} onValueChange={setFaqCategoryFilter}>
+                    <SelectTrigger className="w-[150px] h-8 text-xs">
+                      <SelectValue placeholder="Category" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {faqCategories.map((cat) => (
+                        <SelectItem key={cat} value={cat}>
+                          {cat === "ALL" ? "All Categories" : cat}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                   <div className="relative w-48 sm:w-64">
                     <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
                     <Input
@@ -1095,7 +1425,7 @@ export function Analytics({
                     }`}>
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
                         <div className="space-y-1 flex-1">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-semibold text-sm text-foreground">{gap.questionText}</span>
                             <Badge variant={gap.isResolved ? "default" : "destructive"} className="text-[10px]">
                               {gap.isResolved ? "RESOLVED" : "UNRESOLVED"}
@@ -1114,18 +1444,45 @@ export function Analytics({
                           </div>
                         </div>
 
-                        {!gap.isResolved && (
+                        <div className="flex items-center gap-2 shrink-0">
                           <Button
                             size="sm"
-                            variant="outline"
-                            onClick={() => resolveGapMutation.mutate(gap.id)}
-                            disabled={resolveGapMutation.isPending}
-                            className="gap-1.5 text-xs border-emerald-500/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
+                            variant="ghost"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(gap.questionText || "");
+                              toast.success("Question copied to clipboard");
+                            }}
+                            className="gap-1 text-xs"
+                            title="Copy question"
                           >
-                            <Check className="w-3.5 h-3.5" />
-                            Mark Resolved
+                            <Copy className="w-3.5 h-3.5" />
+                            Copy
                           </Button>
-                        )}
+
+                          {!gap.isResolved ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => resolveGapMutation.mutate({ gapId: gap.id, isResolved: true })}
+                              disabled={resolveGapMutation.isPending}
+                              className="gap-1.5 text-xs border-emerald-500/40 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              Mark Resolved
+                            </Button>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => resolveGapMutation.mutate({ gapId: gap.id, isResolved: false })}
+                              disabled={resolveGapMutation.isPending}
+                              className="gap-1.5 text-xs"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              Reopen
+                            </Button>
+                          )}
+                        </div>
                       </div>
                     </Card>
                   ))}
@@ -1645,16 +2002,20 @@ export function Analytics({
             <TabsContent value="live-feed" className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-border">
                 <div className="flex items-center gap-2">
-                  <span className={`w-2.5 h-2.5 rounded-full ${isLive ? "bg-emerald-500 animate-ping" : "bg-muted-foreground"}`} />
+                  <span className={`w-2.5 h-2.5 rounded-full ${isLive && streamStatus === "connected" ? "bg-emerald-500 animate-ping" : "bg-muted-foreground"}`} />
                   <h3 className="text-sm font-semibold text-foreground">Real-Time Interaction Feed</h3>
                   <Badge variant="outline" className="text-[10px]">
-                    {isLive ? "LIVE STREAM ACTIVE" : "STREAM PAUSED"}
+                    {isLive && streamStatus === "connected"
+                      ? "LIVE STREAM ACTIVE"
+                      : isLive
+                      ? "RECONNECTING..."
+                      : "STREAM PAUSED"}
                   </Badge>
                 </div>
 
                 <div className="flex items-center gap-2">
                   <Select value={activityFilter} onValueChange={setActivityFilter}>
-                    <SelectTrigger className="w-[130px] h-8 text-xs">
+                    <SelectTrigger className="w-[140px] h-8 text-xs">
                       <SelectValue placeholder="Filter Event" />
                     </SelectTrigger>
                     <SelectContent>
@@ -1662,10 +2023,24 @@ export function Analytics({
                       <SelectItem value="lead">Leads Only</SelectItem>
                       <SelectItem value="message">Queries Only</SelectItem>
                       <SelectItem value="ai_response">AI Answers</SelectItem>
+                      <SelectItem value="conversation_started">New Sessions</SelectItem>
                       <SelectItem value="tool_execution">Tools Only</SelectItem>
                       <SelectItem value="feedback">Feedback Only</SelectItem>
+                      <SelectItem value="handoff">Handoffs / Gaps</SelectItem>
                     </SelectContent>
                   </Select>
+
+                  {realtimeActivities.length > 0 && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setRealtimeActivities([])}
+                      className="h-8 text-xs gap-1 text-muted-foreground"
+                    >
+                      <Eraser className="w-3.5 h-3.5" />
+                      Clear
+                    </Button>
+                  )}
 
                   <Badge variant="outline" className="text-xs">
                     {filteredActivities.length} Events
@@ -1674,7 +2049,7 @@ export function Analytics({
               </div>
 
               {filteredActivities.length > 0 ? (
-                <div className="space-y-2">
+                <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
                   {filteredActivities.map((act: any, idx: number) => (
                     <div
                       key={act.id}
@@ -1691,6 +2066,8 @@ export function Analytics({
                           ? "bg-purple-500/10 text-purple-500"
                           : act.type === "feedback"
                           ? "bg-amber-500/10 text-amber-500"
+                          : act.type === "handoff"
+                          ? "bg-rose-500/10 text-rose-500"
                           : "bg-cyan-500/10 text-cyan-500"
                       }`}>
                         {act.type === "lead" ? (
@@ -1701,6 +2078,8 @@ export function Analytics({
                           <Zap className="w-4 h-4" />
                         ) : act.type === "feedback" ? (
                           <ThumbsUp className="w-4 h-4" />
+                        ) : act.type === "handoff" ? (
+                          <AlertTriangle className="w-4 h-4" />
                         ) : (
                           <Sparkles className="w-4 h-4" />
                         )}
@@ -1738,7 +2117,14 @@ export function Analytics({
                         <Clock className="w-4 h-4 text-primary" />
                         24-Hour Peak Engagement Pattern
                       </span>
-                      <Badge variant="outline" className="text-[10px]">Hourly Breakdown</Badge>
+                      <div className="flex items-center gap-2">
+                        {peakHourEntry && peakHourEntry.messages > 0 && (
+                          <Badge className="bg-primary/15 text-primary border-primary/30 text-[10px]">
+                            Peak: {peakHourEntry.hour} ({peakHourEntry.messages} msgs)
+                          </Badge>
+                        )}
+                        <Badge variant="outline" className="text-[10px]">Hourly Breakdown</Badge>
+                      </div>
                     </CardTitle>
                     <CardDescription className="text-xs">
                       Analyze customer traffic across the 24-hour cycle to optimize support coverage and automated promotions.
@@ -1751,9 +2137,9 @@ export function Analytics({
                           <BarChart data={peakHours} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                             <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
                             <XAxis dataKey="hour" tick={{ fontSize: 10 }} interval={2} />
-                            <YAxis tick={{ fontSize: 11 }} />
+                            <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
                             <Tooltip
-                              contentStyle={{ backgroundColor: "rgba(15, 23, 42, 0.9)", borderColor: "#334155", borderRadius: "8px", color: "#fff", fontSize: "12px" }}
+                              contentStyle={{ backgroundColor: "rgba(15, 23, 42, 0.92)", borderColor: "#334155", borderRadius: "8px", color: "#fff", fontSize: "12px" }}
                               formatter={(val: any) => [`${val} messages`, "Chat Volume"]}
                             />
                             <Bar dataKey="messages" name="Chat Messages" fill="#8B5CF6" radius={[3, 3, 0, 0]} />
@@ -1777,35 +2163,108 @@ export function Analytics({
                     <div className="space-y-2">
                       <div className="flex justify-between text-xs">
                         <span className="text-muted-foreground">Website Live Widget</span>
-                        <span className="font-semibold text-foreground">88%</span>
+                        <span className="font-semibold text-foreground">
+                          {channelBreakdown.website?.percentage ?? 0}% ({Number(channelBreakdown.website?.messages || 0).toLocaleString()} msgs)
+                        </span>
                       </div>
                       <div className="h-2 w-full bg-muted rounded-full overflow-hidden">
-                        <div className="h-full bg-primary rounded-full" style={{ width: "88%" }} />
+                        <div
+                          className="h-full bg-primary rounded-full transition-all duration-500"
+                          style={{ width: `${channelBreakdown.website?.percentage ?? 0}%` }}
+                        />
                       </div>
                     </div>
                     <div className="space-y-2">
                       <div className="flex justify-between text-xs">
                         <span className="text-muted-foreground">WhatsApp Business API</span>
-                        <span className="font-semibold text-foreground">12%</span>
+                        <span className="font-semibold text-foreground">
+                          {channelBreakdown.whatsapp?.percentage ?? 0}% ({Number(channelBreakdown.whatsapp?.messages || 0).toLocaleString()} msgs)
+                        </span>
                       </div>
                       <div className="h-2 w-full bg-muted rounded-full overflow-hidden">
-                        <div className="h-full bg-emerald-500 rounded-full" style={{ width: "12%" }} />
+                        <div
+                          className="h-full bg-emerald-500 rounded-full transition-all duration-500"
+                          style={{ width: `${channelBreakdown.whatsapp?.percentage ?? 0}%` }}
+                        />
                       </div>
                     </div>
                     <div className="pt-3 border-t border-border space-y-2">
                       <p className="text-xs font-semibold text-foreground">Lead Intent Categories</p>
                       <div className="grid grid-cols-2 gap-2 text-xs">
-                        {Object.entries(intentDistribution).map(([intent, count]) => (
-                          <div key={intent} className="p-2 rounded-lg bg-muted/40 border border-border flex items-center justify-between">
-                            <span className="capitalize text-muted-foreground">{intent}</span>
-                            <span className="font-bold text-foreground">{count as number}</span>
-                          </div>
-                        ))}
+                        {Object.entries(intentDistribution).map(([intent, count]) => {
+                          const c = Number(count || 0);
+                          const pct = Math.round((c / totalIntentsCount) * 100);
+                          return (
+                            <div key={intent} className="p-2 rounded-lg bg-muted/40 border border-border space-y-1">
+                              <div className="flex items-center justify-between">
+                                <span className="capitalize text-muted-foreground">{intent}</span>
+                                <span className="font-bold text-foreground">{c}</span>
+                              </div>
+                              <div className="h-1 w-full bg-muted rounded-full overflow-hidden">
+                                <div className="h-full bg-primary/70 rounded-full" style={{ width: `${c > 0 ? Math.max(8, pct) : 0}%` }} />
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   </CardContent>
                 </Card>
               </div>
+
+              {/* AI Model & Provider Telemetry Breakdown */}
+              <Card className="bg-card border-border shadow-xs">
+                <CardHeader className="pb-2">
+                  <div className="flex items-center justify-between">
+                    <CardTitle className="text-sm font-medium flex items-center gap-2">
+                      <Cpu className="w-4 h-4 text-primary" />
+                      AI Model & Provider Telemetry
+                    </CardTitle>
+                    <Badge variant="outline" className="text-[10px]">
+                      {modelBreakdown.length} Active Model{modelBreakdown.length === 1 ? "" : "s"}
+                    </Badge>
+                  </div>
+                  <CardDescription className="text-xs">
+                    Live request volume, success rate, token consumption, and latency per LLM provider.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="pt-2">
+                  {modelBreakdown.length > 0 ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {modelBreakdown.map((m: any, idx: number) => (
+                        <div key={`${m.provider}-${m.model}-${idx}`} className="p-3.5 rounded-xl border border-border bg-muted/20 space-y-2 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-foreground truncate">{m.model}</span>
+                            <Badge variant="secondary" className="text-[10px] uppercase">{m.provider}</Badge>
+                          </div>
+                          <div className="grid grid-cols-3 gap-2 text-[11px] pt-1">
+                            <div>
+                              <span className="text-muted-foreground block">Requests</span>
+                              <span className="font-bold text-foreground">{Number(m.requests || 0).toLocaleString()}</span>
+                            </div>
+                            <div>
+                              <span className="text-muted-foreground block">Success</span>
+                              <span className="font-bold text-emerald-600 dark:text-emerald-400">{m.successRate}%</span>
+                            </div>
+                            <div>
+                              <span className="text-muted-foreground block">Latency</span>
+                              <span className="font-bold text-foreground">{m.avgLatencyMs} ms</span>
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] text-muted-foreground pt-1 border-t border-border/60">
+                            <span>{Number(m.totalTokens || 0).toLocaleString()} tokens</span>
+                            <span className="font-mono">${m.cost}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="p-8 text-center text-xs text-muted-foreground border border-dashed border-border rounded-xl">
+                      No provider request telemetry logged for this timeframe yet.
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
             </TabsContent>
           </Tabs>
         </CardContent>

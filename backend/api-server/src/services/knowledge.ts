@@ -12,6 +12,10 @@ import { extractYouTubeId, fetchYouTubeTranscriptText } from "../lib/youtube";
 import { isIP } from "node:net";
 import nodeCrypto from "crypto";
 import { llmResponseCache } from "./cache-provider";
+import {
+  extractReadableWebsiteContent,
+  chunkStructuredText,
+} from "./website-extractor";
 
 const RETRY_DELAYS_MS = [5 * 60_000, 30 * 60_000, 120 * 60_000, 720 * 60_000];
 const MAX_RETRY_COUNT = RETRY_DELAYS_MS.length;
@@ -1159,27 +1163,35 @@ export async function extractSourceContent(params: { sourceType: string, sourceU
           "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
           "Accept-Language": "en-US,en;q=0.5"
         },
-        signal: AbortSignal.timeout(10000) 
+        signal: AbortSignal.timeout(12000) 
       });
-      if (!res.ok) throw new Error(`Failed to fetch website: ${res.statusText}`);
+      if (!res.ok) throw new Error(`Failed to fetch website: HTTP ${res.status} ${res.statusText}`);
+      const contentType = res.headers.get("content-type") || "";
+      if (contentType && !contentType.includes("text/html") && !contentType.includes("application/xhtml") && !contentType.includes("text/plain")) {
+        throw new Error(`Unsupported website content-type: ${contentType}`);
+      }
       const html = (await res.text()).slice(0, 2_000_000);
-      extractedText = html.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
-        .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-    } catch (err) {
-      logger.warn({ err }, `Direct fetch failed for website ${safeUrl}. Falling back to Gemini search.`);
+      const extracted = extractReadableWebsiteContent(html, safeUrl);
+      if (extracted.isEmpty) {
+        throw new Error(`Extracted website content was empty for ${safeUrl}`);
+      }
+      extractedText = extracted.text;
+    } catch (err: any) {
+      logger.warn({ err }, `Direct fetch/extraction failed for website ${safeUrl}. Trying Gemini search fallback.`);
       try {
         const res = await ai.models.generateContent(params.userId || null, {
           contents: `Search the web for this URL and extract the main text content, purpose, and key details: ${safeUrl}`,
           tools: [{ googleSearch: {} }],
           projectId: params.projectId,
         });
-        extractedText = res.text || `Website Reference: ${safeUrl}`;
-      } catch (geminiErr) {
-        logger.warn({ err: geminiErr }, `Gemini fallback failed for website ${safeUrl}. Saving link only.`);
-        extractedText = `Website Reference: ${safeUrl}`;
+        const fallbackText = res.text?.trim() || "";
+        if (!fallbackText || fallbackText.length < 40) {
+          throw new Error(`Website unavailable or unreadable: ${safeUrl} (${err?.message || "fetch failed"})`);
+        }
+        extractedText = fallbackText;
+      } catch (geminiErr: any) {
+        logger.error({ err: geminiErr }, `Website ingestion failed for ${safeUrl}`);
+        throw new Error(`Website ingestion failed for ${safeUrl}: ${err?.message || geminiErr?.message || "Unavailable"}`);
       }
     }
   } else if (sourceType === "github") {
@@ -1377,6 +1389,14 @@ export async function processKnowledgeSource(sourceId: string, options: { force?
     await db.delete(knowledgeChunks).where(eq(knowledgeChunks.knowledgeSourceId, sourceId));
 
     let extractedText = source.rawContent || "";
+    if (
+      source.sourceType === "website" &&
+      extractedText &&
+      /^\s*(?:<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>])/i.test(extractedText)
+    ) {
+      const cleaned = extractReadableWebsiteContent(extractedText, source.sourceUrl || "");
+      extractedText = cleaned.isEmpty ? "" : cleaned.text;
+    }
 
     try {
       // PHASE 1: EXTRACTION AND STORAGE
@@ -1437,7 +1457,13 @@ export async function processKnowledgeSource(sourceId: string, options: { force?
         const summary = await generateSummary(userId, extractedText, source.projectId);
         const fullKeywordIndex = uniqueStrings([baseKeywordIndex, summary]).join(" ").slice(0, 12000);
 
-        const chunks = chunkText(extractedText);
+        const structuredChunks = chunkStructuredText(extractedText, {
+          chunkSize: 1100,
+          overlap: 180,
+          sourceUrl: source.sourceUrl,
+          pageTitle: source.title,
+        });
+        const chunks = structuredChunks.length > 0 ? structuredChunks : chunkText(extractedText);
         logger.info(`Extracted ${chunks.length} chunks from ${sourceId}`);
 
         let savedChunks = 0;

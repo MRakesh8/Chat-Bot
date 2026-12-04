@@ -1,5 +1,5 @@
 import React from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "../../contexts/AuthContext";
 import { apiUrl } from "@/lib/api-url";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -56,6 +56,7 @@ export function DashboardOverview({
 }) {
   const { session } = useAuth();
   const authFetch = useAuthFetch();
+  const queryClient = useQueryClient();
   const { toast } = useToast();
   const [isReAnalyzing, setIsReAnalyzing] = React.useState(false);
   const [realtimeEvents, setRealtimeEvents] = React.useState<any[]>([]);
@@ -74,7 +75,8 @@ export function DashboardOverview({
       return res.json();
     },
     enabled: !!projectId,
-    staleTime: 10000,
+    staleTime: 3000,
+    refetchInterval: streamConnected ? false : 5000,
   });
 
   const { data: dashboardData, isLoading, isError, error, refetch, isFetching } = useQuery({
@@ -122,14 +124,43 @@ export function DashboardOverview({
     }
   }, [liveActivity]);
 
-  // Connect to SSE Activity Stream
+  // Connect to SSE Activity Stream with resilient auto-reconnect & live analytics sync
   React.useEffect(() => {
     if (!projectId) return;
 
     let isMounted = true;
-    const controller = new AbortController();
+    let activeController: AbortController | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let invalidateTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryAttempt = 0;
+
+    const scheduleInvalidation = () => {
+      if (invalidateTimer) return;
+      invalidateTimer = setTimeout(() => {
+        invalidateTimer = null;
+        if (!isMounted) return;
+        queryClient.invalidateQueries({ queryKey: ["widget-analytics", projectId] });
+        queryClient.invalidateQueries({ queryKey: ["admin-dashboard", projectId] });
+        queryClient.invalidateQueries({ queryKey: ["dashboard-activity", projectId] });
+      }, 250);
+    };
+
+    const scheduleReconnect = () => {
+      if (!isMounted) return;
+      setStreamConnected(false);
+      const delayMs = Math.min(15000, 1000 * Math.pow(2, Math.min(retryAttempt, 4)));
+      retryAttempt += 1;
+      reconnectTimer = setTimeout(() => {
+        if (isMounted) connectStream();
+      }, delayMs);
+    };
 
     async function connectStream() {
+      if (!isMounted) return;
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+
       try {
         const streamUrl = apiUrl(`/api/projects/${projectId}/dashboard/activity/stream`);
         const res = await authFetch(streamUrl, {
@@ -138,11 +169,14 @@ export function DashboardOverview({
         });
 
         if (!res.ok || !res.body) {
-          if (isMounted) setStreamConnected(false);
+          scheduleReconnect();
           return;
         }
 
-        if (isMounted) setStreamConnected(true);
+        if (isMounted) {
+          setStreamConnected(true);
+          retryAttempt = 0;
+        }
 
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
@@ -161,7 +195,9 @@ export function DashboardOverview({
             if (trimmed.startsWith("data: ")) {
               try {
                 const eventData = JSON.parse(trimmed.slice(6));
-                if (eventData && eventData.id && eventData.type !== "connected") {
+                if (eventData?.type === "metrics_invalidate") {
+                  scheduleInvalidation();
+                } else if (eventData && eventData.id && eventData.type !== "connected") {
                   setRealtimeEvents((prev) => {
                     const map = new Map<string, any>();
                     map.set(eventData.id, eventData);
@@ -172,6 +208,7 @@ export function DashboardOverview({
                       (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
                     );
                   });
+                  scheduleInvalidation();
                 }
               } catch {
                 // Ignore malformed chunks
@@ -179,9 +216,13 @@ export function DashboardOverview({
             }
           }
         }
+
+        if (isMounted && !controller.signal.aborted) {
+          scheduleReconnect();
+        }
       } catch (err: any) {
-        if (err.name !== "AbortError") {
-          if (isMounted) setStreamConnected(false);
+        if (err?.name !== "AbortError" && isMounted) {
+          scheduleReconnect();
         }
       }
     }
@@ -190,9 +231,11 @@ export function DashboardOverview({
 
     return () => {
       isMounted = false;
-      controller.abort();
+      activeController?.abort();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (invalidateTimer) clearTimeout(invalidateTimer);
     };
-  }, [projectId]);
+  }, [projectId, queryClient]);
 
   if (isLoading) {
     return (

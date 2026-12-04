@@ -22,9 +22,11 @@ import {
   integrationTools,
   browserCapabilities,
   agentWorkflows,
+  whatsappConnections,
 } from "@workspace/db/schema";
 import { eq, and, isNull, or, desc } from "drizzle-orm";
-import { emitActivityEvent } from "../services/activity";
+import { activityBus, emitActivityEvent } from "../services/activity";
+import { recordProjectAnalyticsEvent } from "../services/analytics-recorder";
 import { UniversalProviderAdapter } from "../services/llm-provider";
 import { minuteCache, llmResponseCache } from "../services/cache-provider";
 import nodeCrypto from "crypto";
@@ -53,6 +55,14 @@ import {
 import { processAndSaveLead } from "../services/lead-detection";
 import { trackUserQuestion } from "../services/question-normalization";
 import { trackKnowledgeGap, isFallbackResponse } from "../services/unanswered-questions";
+import {
+  resolveEffectiveContactPolicy,
+  getApprovedPublicContactLinks,
+  buildTrustedContactPolicyPrompt,
+  enforceContactSharingPolicy,
+  hasActiveContactRestrictions,
+  getContactPolicyFingerprint,
+} from "../services/contact-policy";
 
 
 import { UniversalRouterService } from '../services/ai-router';
@@ -348,8 +358,18 @@ router.get(["/:widgetToken/config", "/public/:widgetToken/config"], async (req: 
     const entitlement = (req as any).entitlement;
     const isLocked = entitlement && !entitlement.allowed;
     const lockedReason = isLocked ? (entitlement.message || "Subscription or Trial expired.") : undefined;
+    const preloadedProject = (req as any).project;
 
-    // Return safe configuration (no keys, no internal ids if possible)
+    const effectivePolicy = resolveEffectiveContactPolicy({
+      systemPrompt: preloadedProject?.systemPrompt,
+      widgetSettings: settings,
+    });
+    const publicHandoffLinks = getApprovedPublicContactLinks({
+      links: settings.humanHandoffLinks as Record<string, string>,
+      policy: effectivePolicy,
+    });
+
+    // Return safe configuration (no keys, no internal ids if possible, no restricted/private contacts)
     return res.json({
       botName: settings.botName,
       botAvatar: settings.botAvatar,
@@ -362,7 +382,8 @@ router.get(["/:widgetToken/config", "/public/:widgetToken/config"], async (req: 
       onlineStatus: (settings as any).onlineStatus || "Online",
       appearance: (settings as any).appearance || { themeMode: "all" },
       customContainerId: settings.customContainerId,
-      humanHandoffLinks: settings.humanHandoffLinks,
+      humanHandoffLinks: publicHandoffLinks,
+      contactSharingPolicy: effectivePolicy,
       leadsEnabled: settings.leadsEnabled,
       isLocked: isLocked,
       lockedReason: lockedReason,
@@ -460,9 +481,9 @@ router.post(["/:widgetToken/chat", "/public/:widgetToken/chat"], async (req: Req
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const isUuidSessionId = Boolean(sessionId && UUID_RE.test(sessionId));
 
-    // Pre-Flight Parallel Stage: quota + contextSettings + chatSession/message + key resolution
+    // Pre-Flight Parallel Stage: quota + contextSettings + chatSession/message + key resolution + private admin numbers
     const preflightStart = Date.now();
-    const [quotaCheck, loadedContextSettings, sessionResult, preResolvedCandidates] = await Promise.all([
+    const [quotaCheck, loadedContextSettings, sessionResult, preResolvedCandidates, privateNumbers] = await Promise.all([
       checkAndIncrementUsage(projectId, "message", 1, false, {
         organizationId: project?.organizationId,
         license,
@@ -480,6 +501,7 @@ router.post(["/:widgetToken/chat", "/public/:widgetToken/chat"], async (req: Req
         let dbSessionId: string | null = null;
         let customerId: string | undefined = undefined;
         let customerVerified = false;
+        let isNewConversation = false;
 
         if (isUuidSessionId) {
           try {
@@ -518,6 +540,7 @@ router.post(["/:widgetToken/chat", "/public/:widgetToken/chat"], async (req: Req
             }).returning();
             if (createdSession) {
               dbSessionId = createdSession.id;
+              isNewConversation = true;
               emitActivityEvent({
                 id: `session-${createdSession.id}`,
                 type: "conversation_started",
@@ -557,7 +580,7 @@ router.post(["/:widgetToken/chat", "/public/:widgetToken/chat"], async (req: Req
           }
         }
 
-        return { dbSessionId, customerId, customerVerified };
+        return { dbSessionId, customerId, customerVerified, isNewConversation };
       })(),
       (async () => {
         const kStart = Date.now();
@@ -578,14 +601,43 @@ router.post(["/:widgetToken/chat", "/public/:widgetToken/chat"], async (req: Req
           return [] as any[];
         }
       })(),
+      (async () => {
+        try {
+          return await withBypassRLS(async (tx: any) => {
+            const rows = await tx
+              .select({ phoneNumber: whatsappConnections.phoneNumber })
+              .from(whatsappConnections)
+              .where(eq(whatsappConnections.projectId, projectId));
+            return (rows || [])
+              .map((r: any) => r?.phoneNumber)
+              .filter((p: any): p is string => typeof p === "string" && p.trim().length > 0);
+          });
+        } catch {
+          return [] as string[];
+        }
+      })(),
     ]);
     recordTiming("preflight_parallel", Date.now() - preflightStart);
+
+    const effectivePolicy = resolveEffectiveContactPolicy({
+      systemPrompt: project?.systemPrompt,
+      widgetSettings,
+    });
+    const contactLinks = (widgetSettings?.humanHandoffLinks as Record<string, string>) || {};
+    const mustBufferForPrivacy = hasActiveContactRestrictions({
+      policy: effectivePolicy,
+      userMessage: lastUserMessage,
+      privateNumbers,
+      systemPrompt: project?.systemPrompt,
+      widgetSettings,
+      links: contactLinks,
+    });
 
     if (isClientDisconnected || requestAbortController.signal.aborted) {
       return res.end();
     }
 
-    const { dbSessionId, customerId, customerVerified } = sessionResult;
+    const { dbSessionId, customerId, customerVerified, isNewConversation } = sessionResult;
 
     if (!quotaCheck.allowed) {
       req.log.warn({ correlationId, projectId, reason: quotaCheck.reason }, "Quota limits exceeded for project chat widget");
@@ -636,41 +688,15 @@ router.post(["/:widgetToken/chat", "/public/:widgetToken/chat"], async (req: Req
     };
 
     const recordWidgetAnalytics = async (outputChars: number) => {
-      try {
-        const today = new Date();
-        today.setUTCHours(0, 0, 0, 0);
-        const estimatedTokens = Math.floor((JSON.stringify(messages).length + outputChars) / 4);
-
-        const existingAnalytics = await db.query.widgetAnalytics.findFirst({
-          where: and(
-            eq(widgetAnalytics.projectId, projectId),
-            eq(widgetAnalytics.date, today)
-          )
-        });
-
-        if (existingAnalytics) {
-          await db.update(widgetAnalytics)
-            .set({
-              messages: existingAnalytics.messages + 1,
-              conversations: messages.length <= 2 ? existingAnalytics.conversations + 1 : existingAnalytics.conversations,
-              tokenUsage: existingAnalytics.tokenUsage + estimatedTokens,
-              uniqueVisitors: messages.length <= 2 ? existingAnalytics.uniqueVisitors + 1 : existingAnalytics.uniqueVisitors
-            })
-            .where(eq(widgetAnalytics.id, existingAnalytics.id));
-        } else {
-          await db.insert(widgetAnalytics).values({
-            projectId,
-            date: today,
-            messages: 1,
-            conversations: 1,
-            tokenUsage: estimatedTokens,
-            uniqueVisitors: 1,
-            aiCosts: "0"
-          } as any);
-        }
-      } catch (e) {
-        req.log.error({ err: e, correlationId }, "Failed to track analytics");
-      }
+      await recordProjectAnalyticsEvent({
+        projectId,
+        isNewConversation,
+        isNewVisitor: isNewConversation,
+        messageIncrement: lastUserMessage ? (outputChars > 0 ? 2 : 1) : 1,
+        inputChars: JSON.stringify(messages).length,
+        outputChars,
+        responseTimeMs: Math.max(0, Date.now() - reqStart),
+      });
     };
 
     // Track Lead & Frequent Questions asynchronously in background
@@ -808,9 +834,23 @@ router.post(["/:widgetToken/chat", "/public/:widgetToken/chat"], async (req: Req
           if (isClientDisconnected || requestAbortController.signal.aborted) break;
           if (chunk.text) {
             correctionFullText += chunk.text;
-            res.write(`data: ${JSON.stringify({ content: chunk.text })}\n\n`);
-            if (typeof (res as any).flush === 'function') (res as any).flush();
+            if (!mustBufferForPrivacy) {
+              res.write(`data: ${JSON.stringify({ content: chunk.text })}\n\n`);
+              if (typeof (res as any).flush === 'function') (res as any).flush();
+            }
           }
+        }
+        if (mustBufferForPrivacy && correctionFullText && !isClientDisconnected && !requestAbortController.signal.aborted) {
+          const enforcedCorr = enforceContactSharingPolicy({
+            text: correctionFullText,
+            policy: effectivePolicy,
+            links: contactLinks,
+            privateNumbers,
+            userMessage: lastUserMessage,
+          });
+          correctionFullText = enforcedCorr.text;
+          res.write(`data: ${JSON.stringify({ content: correctionFullText })}\n\n`);
+          if (typeof (res as any).flush === 'function') (res as any).flush();
         }
         if (!res.writableEnded) {
           res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
@@ -1009,20 +1049,12 @@ router.post(["/:widgetToken/chat", "/public/:widgetToken/chat"], async (req: Req
       return res.end();
     }
 
-    // Build human handoff info directly from middleware-preloaded widgetSettings (0 DB queries)
-    let handoffInfo = "";
-    if (widgetSettings?.humanHandoffLinks) {
-      const links = widgetSettings.humanHandoffLinks as Record<string, string>;
-      const details = [];
-      if (links.whatsapp) details.push(`WhatsApp: ${links.whatsapp}`);
-      if (links.phone) details.push(`Phone Number: ${links.phone}`);
-      if (links.email) details.push(`Email Address: ${links.email}`);
-      if (links.telegram) details.push(`Telegram: ${links.telegram}`);
-
-      if (details.length > 0) {
-        handoffInfo = `\n\nCONTACT DETAILS (HUMAN HANDOFF):\nIf the user asks to speak to a human, contact support, or asks for contact details (like phone number, email, or whatsapp), you MUST provide these exact details directly to them:\n${details.join("\n")}\n`;
-      }
-    }
+    // Build trusted contact-sharing prompt from admin policy & system prompt
+    const handoffInfo = buildTrustedContactPolicyPrompt({
+      links: contactLinks,
+      policy: effectivePolicy,
+      userMessage: lastUserMessage,
+    });
 
     let systemPrompt: string;
     try {
@@ -1083,6 +1115,16 @@ router.post(["/:widgetToken/chat", "/public/:widgetToken/chat"], async (req: Req
 
         if (coordRes.success && coordRes.data) {
           const bData = coordRes.data;
+          if (typeof bData.response === "string" && bData.response.length > 0) {
+            const enforcedAgent = enforceContactSharingPolicy({
+              text: bData.response,
+              policy: effectivePolicy,
+              links: contactLinks,
+              privateNumbers,
+              userMessage: lastUserMessage,
+            });
+            bData.response = enforcedAgent.text;
+          }
 
           if (bData.status === "PENDING_CONFIRMATION") {
             ensureSseHeaders();
@@ -1139,14 +1181,31 @@ router.post(["/:widgetToken/chat", "/public/:widgetToken/chat"], async (req: Req
       }
 
       // 2. Conversational LLM stream with context & native systemInstruction
+      const policyFingerprint = getContactPolicyFingerprint({
+        systemPrompt: project?.systemPrompt,
+        links: contactLinks,
+        policy: effectivePolicy,
+        privateNumbers,
+      });
       const llmPromptHash = nodeCrypto
         .createHash("sha256")
-        .update(`${projectId}:${customerId || "anon"}:${systemPrompt}:${JSON.stringify(chatMessages)}`)
+        .update(`${projectId}:${customerId || "anon"}:${policyFingerprint}:${systemPrompt}:${JSON.stringify(chatMessages)}`)
         .digest("hex");
-      const cachedResponse = await llmResponseCache.get(llmPromptHash);
+      const rawCachedResponse = await llmResponseCache.get(llmPromptHash);
+      const cachedPolicyCheck = rawCachedResponse
+        ? enforceContactSharingPolicy({
+            text: rawCachedResponse,
+            policy: effectivePolicy,
+            links: contactLinks,
+            privateNumbers,
+            userMessage: lastUserMessage,
+          })
+        : null;
+      const cachedResponse = cachedPolicyCheck && !cachedPolicyCheck.violated ? cachedPolicyCheck.text : null;
 
       let fullResponseText = "";
       let cacheHit = false;
+      let responseViolatedPolicy = false;
       let backendStreamStart = 0;
       let firstTokenSent = false;
 
@@ -1196,16 +1255,44 @@ router.post(["/:widgetToken/chat", "/public/:widgetToken/chat"], async (req: Req
         for await (const chunk of stream) {
           if (isClientDisconnected || requestAbortController.signal.aborted) break;
           if (chunk.text) {
-            ensureSseHeaders();
-            if (!firstTokenSent) {
-              firstTokenSent = true;
-              backendStreamStart = Date.now();
-              stageTimings.backend_ttft_ms = backendStreamStart - reqStart;
-            }
             fullResponseText += chunk.text;
-            res.write(`data: ${JSON.stringify({ content: chunk.text })}\n\n`);
-            if (typeof (res as any).flush === 'function') (res as any).flush();
+            if (!mustBufferForPrivacy) {
+              ensureSseHeaders();
+              if (!firstTokenSent) {
+                firstTokenSent = true;
+                backendStreamStart = Date.now();
+                stageTimings.backend_ttft_ms = backendStreamStart - reqStart;
+              }
+              res.write(`data: ${JSON.stringify({ content: chunk.text })}\n\n`);
+              if (typeof (res as any).flush === 'function') (res as any).flush();
+            }
           }
+        }
+
+        if (mustBufferForPrivacy && fullResponseText && !isClientDisconnected && !requestAbortController.signal.aborted) {
+          const enforced = enforceContactSharingPolicy({
+            text: fullResponseText,
+            policy: effectivePolicy,
+            links: contactLinks,
+            privateNumbers,
+            userMessage: lastUserMessage,
+          });
+          fullResponseText = enforced.text;
+          responseViolatedPolicy = enforced.violated;
+          if (enforced.violated) {
+            req.log.warn(
+              { correlationId, projectId, redactedChannels: enforced.redactedChannels },
+              "[PRIVACY_GUARD] Redacted restricted contact information from buffered widget response"
+            );
+          }
+          ensureSseHeaders();
+          if (!firstTokenSent) {
+            firstTokenSent = true;
+            backendStreamStart = Date.now();
+            stageTimings.backend_ttft_ms = backendStreamStart - reqStart;
+          }
+          res.write(`data: ${JSON.stringify({ content: fullResponseText })}\n\n`);
+          if (typeof (res as any).flush === 'function') (res as any).flush();
         }
       }
 
@@ -1247,7 +1334,7 @@ router.post(["/:widgetToken/chat", "/public/:widgetToken/chat"], async (req: Req
         recordWidgetAnalytics(fullResponseText.length),
       ];
       if (fullResponseText) {
-        if (!cacheHit) {
+        if (!cacheHit && !responseViolatedPolicy) {
           postTasks.push(llmResponseCache.set(llmPromptHash, fullResponseText, 300));
         }
         postTasks.push(saveAssistantMessage(fullResponseText));
@@ -1310,6 +1397,7 @@ router.post(["/:widgetToken/chat", "/public/:widgetToken/chat"], async (req: Req
 
 // Milestone 2: Swarm Dry-run execution
 import { CoordinatorAgent } from "../agents/coordinator";
+import { VerificationAgent } from "../agents/verification";
 
 router.post("/:widgetToken/swarm-dryrun", async (req: Request, res: Response): Promise<any> => {
   const { intent, context, sessionId } = req.body;
@@ -1349,6 +1437,11 @@ router.post("/:widgetToken/action-result", async (req: Request, res: Response): 
     return res.status(400).json({ error: "Missing executionId or actionId" });
   }
 
+  const ALLOWED_STATUSES = new Set(["success", "failed", "unverified", "cancelled"]);
+  if (status && !ALLOWED_STATUSES.has(status)) {
+    return res.status(400).json({ error: `Invalid action-result status: ${status}` });
+  }
+
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   if (!UUID_RE.test(executionId) || !UUID_RE.test(actionId)) {
     return res.status(400).json({ error: "Invalid executionId or actionId format" });
@@ -1362,12 +1455,52 @@ router.post("/:widgetToken/action-result", async (req: Request, res: Response): 
       return res.status(404).json({ error: "Execution step not found" });
     }
 
+    if (step.executionId !== executionId) {
+      req.log.warn({ actionId, executionId, stepExecutionId: step.executionId }, "Execution ID mismatch for action step");
+      return res.status(403).json({ error: "Execution step does not belong to the specified workflow execution." });
+    }
+
+    const [execRecord] = await db.select().from(workflowExecutions).where(eq(workflowExecutions.id, executionId)).limit(1);
+    if (!execRecord) {
+      return res.status(404).json({ error: "Workflow execution not found" });
+    }
+
+    // Enforce project/tenant ownership via chatSessions when sessionId is a UUID
+    if (execRecord.sessionId && UUID_RE.test(execRecord.sessionId)) {
+      const [sess] = await db
+        .select({ projectId: chatSessions.projectId })
+        .from(chatSessions)
+        .where(eq(chatSessions.id, execRecord.sessionId))
+        .limit(1);
+      if (sess && sess.projectId !== projectId) {
+        req.log.warn({ executionId, projectId, sessionProjectId: sess.projectId }, "Cross-project action-result callback blocked");
+        return res.status(403).json({ error: "Workflow execution does not belong to this project." });
+      }
+    }
+
+    // Idempotent handling of duplicate/replayed callbacks for already-finalized steps
+    if (
+      step.status === "success" ||
+      step.status === "failed_final" ||
+      step.status === "unverified" ||
+      step.status === "cancelled"
+    ) {
+      const existingVer = (step.verificationResult as any)?.verificationDetails;
+      return res.json({
+        success: true,
+        idempotentReplay: true,
+        status: step.status,
+        verified: step.status === "success",
+        verificationStatus: existingVer?.status || (step.status === "success" ? "SUCCEEDED" : step.status.toUpperCase()),
+        error: step.error || null,
+      });
+    }
+
     if (step.status === "pending_approval") {
-      const [execRecord] = await db.select().from(workflowExecutions).where(eq(workflowExecutions.id, executionId)).limit(1);
       const verified = await verifyActionConfirmationToken(confirmationToken, {
         userId: (req as any).auth?.userId || "public_visitor",
         projectId,
-        sessionId: execRecord?.sessionId || "",
+        sessionId: execRecord.sessionId || "",
         actionId,
         actionType: step.actionType || "",
         actionTarget: step.actionTarget || ""
@@ -1379,30 +1512,53 @@ router.post("/:widgetToken/action-result", async (req: Request, res: Response): 
         return res.status(403).json({ error: "Action confirmation token invalid or expired." });
       }
     }
-    
-    // Update execution steps
+
+    // Authoritative verification BEFORE marking step as success
+    const verificationAgent = new VerificationAgent();
+    const verDetails = verificationAgent.verifySingleResult({
+      ...req.body,
+      tool: tool || step.actionType,
+      status: status || "unverified",
+    });
+
+    const authoritativeStatus =
+      status === "cancelled"
+        ? "cancelled"
+        : verDetails.verified
+          ? "success"
+          : verDetails.status === "UNVERIFIED"
+            ? "unverified"
+            : "failed";
+
+    const authoritativeError = verDetails.verified ? null : (error || verDetails.reason);
+
     await db.update(executionSteps)
-      .set({ 
-        status, 
-        verificationResult: verification || {}, 
-        error 
+      .set({
+        status: authoritativeStatus,
+        verificationResult: { ...(verification || {}), verificationDetails: verDetails },
+        error: authoritativeError,
+        updatedAt: new Date(),
       })
       .where(eq(executionSteps.id, actionId));
 
-    // Wake up CoordinatorAgent to continue plan
-    const [execRecord] = await db.select().from(workflowExecutions).where(eq(workflowExecutions.id, executionId));
-    if (execRecord) {
-       setTimeout(() => {
-          const coordinator = new CoordinatorAgent();
-          coordinator.execute({
-            projectId,
-            sessionId: execRecord.sessionId,
-            payload: { resumeExecution: true, executionId, actionResult: req.body }
-          }).catch(err => req.log.error("Async execution error:", err));
-       }, 0);
-    }
-    
-    return res.json({ success: true });
+    // Wake up CoordinatorAgent to continue plan with authoritative verification
+    setTimeout(() => {
+      const coordinator = new CoordinatorAgent();
+      coordinator.execute({
+        projectId,
+        sessionId: execRecord.sessionId,
+        payload: { resumeExecution: true, executionId, actionResult: { ...req.body, tool: tool || step.actionType } }
+      }).catch(err => req.log.error("Async execution error:", err));
+    }, 0);
+
+    return res.json({
+      success: true,
+      status: authoritativeStatus,
+      verified: verDetails.verified,
+      verificationStatus: verDetails.status,
+      entityId: verDetails.evidence?.entityId || null,
+      error: authoritativeError,
+    });
   } catch (err: any) {
     req.log.error("Action result error:", err);
     return res.status(500).json({ error: "Internal server error" });
@@ -1497,6 +1653,20 @@ router.post("/:widgetToken/leads", async (req: Request, res: Response): Promise<
       updatedAt: new Date(),
     }).returning();
 
+    if (insertedLead) {
+      emitActivityEvent({
+        id: `lead-${insertedLead.id}`,
+        type: "lead",
+        title: `Lead Captured: ${insertedLead.name || insertedLead.email || "Visitor"}`,
+        detail: [insertedLead.email, insertedLead.phone, insertedLead.company, insertedLead.userIntent].filter(Boolean).join(" • ") || "Direct form submission",
+        status: insertedLead.score === "HIGH" ? "HIGH_INTENT" : insertedLead.status,
+        timestamp: insertedLead.createdAt || new Date(),
+        projectId: String(settings.projectId),
+        sessionId: insertedLead.sessionId || undefined,
+        metadata: { score: insertedLead.score, scoreValue: insertedLead.scoreValue },
+      });
+      activityBus.emitMetricsUpdate(String(settings.projectId), "lead_created");
+    }
 
     return res.json({ success: true, lead: insertedLead, customerId });
   } catch (err: any) {

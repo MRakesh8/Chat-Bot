@@ -1,5 +1,6 @@
 import { db, frequentQuestions } from "@workspace/db";
 import { eq, and, sql } from "drizzle-orm";
+import { activityBus } from "./activity";
 
 /**
  * Safe text normalization for user questions.
@@ -102,6 +103,7 @@ export async function trackUserQuestion(params: {
         updatedAt: new Date(),
       });
     }
+    activityBus.emitMetricsUpdate(projectId, "frequent_question");
   } catch (error) {
     console.error("[QUESTION_NORMALIZATION] Failed to track user question:", error);
   }

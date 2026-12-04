@@ -116,7 +116,7 @@ class ActivityBus extends EventEmitter {
     if (redis && !this.redisSubInitialized) {
       try {
         const subClient = redis.duplicate();
-        subClient.subscribe("nova:live_activity_channel", (err) => {
+        subClient.subscribe("nova:live_activity_channel", "nova:live_metrics_channel", (err) => {
           if (err) {
             logger.warn({ err }, "[ACTIVITY_BUS] Failed to subscribe to Redis live activity channel");
           } else {
@@ -133,6 +133,15 @@ class ActivityBus extends EventEmitter {
                 this.emit("activity", event);
               }
             } catch (e) {
+              // Ignore invalid json
+            }
+          } else if (channel === "nova:live_metrics_channel") {
+            try {
+              const payload = JSON.parse(message);
+              if (payload && payload.projectId) {
+                this.emit(`metrics:${payload.projectId}`, payload);
+              }
+            } catch {
               // Ignore invalid json
             }
           }
@@ -169,6 +178,35 @@ class ActivityBus extends EventEmitter {
    */
   public subscribe(projectId: string, listener: (event: ActivityItem) => void): () => void {
     const channel = `project:${projectId}`;
+    this.on(channel, listener);
+    return () => {
+      this.off(channel, listener);
+    };
+  }
+
+  /**
+   * Notify connected analytics streams that underlying project metrics changed
+   */
+  public emitMetricsUpdate(projectId: string, reason = "update") {
+    if (!projectId) return;
+    const payload = { projectId, reason, timestamp: new Date().toISOString() };
+    this.emit(`metrics:${projectId}`, payload);
+
+    const redis = getRedisClient();
+    if (redis) {
+      try {
+        redis.publish("nova:live_metrics_channel", JSON.stringify(payload)).catch(() => {});
+      } catch {
+        // Fallback gracefully
+      }
+    }
+  }
+
+  /**
+   * Subscribe to metrics invalidation notifications for a project
+   */
+  public subscribeMetrics(projectId: string, listener: (payload: { projectId: string; reason: string; timestamp: string }) => void): () => void {
+    const channel = `metrics:${projectId}`;
     this.on(channel, listener);
     return () => {
       this.off(channel, listener);

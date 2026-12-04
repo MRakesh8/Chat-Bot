@@ -1325,7 +1325,15 @@
                        approveBtn.addEventListener('click', function() {
                           progressDiv.innerHTML = `<em>⚙️ Executing: ${actionLabel}...</em>`;
                           window.AriaActionEngineInstance.executeAction(data.action, widgetToken, data.executionId, apiBaseUrl, data.security.confirmationToken)
-                           .then(res => { progressDiv.innerHTML = `✅ <em>Completed: ${actionLabel}</em>`; })
+                           .then(res => {
+                              if (res.status === 'failed') {
+                                progressDiv.innerHTML = `❌ <em>Failed: ${res.error || 'Action could not be completed'}</em>`;
+                              } else if (res.status === 'unverified' || res.verificationStatus === 'UNVERIFIED') {
+                                progressDiv.innerHTML = `⚠️ <em>Submitted, but could not verify completion: ${actionLabel}</em>`;
+                              } else {
+                                progressDiv.innerHTML = `✅ <em>Completed & Verified: ${actionLabel}</em>`;
+                              }
+                           })
                            .catch(err => { progressDiv.innerHTML = `❌ <em>Failed: ${err.message}</em>`; });
                        });
                        
@@ -1347,7 +1355,13 @@
                     } else {
                        window.AriaActionEngineInstance.executeAction(data.action, widgetToken, data.executionId, apiBaseUrl)
                          .then(res => {
-                            progressDiv.innerHTML = res.status === 'failed' ? `❌ <em>Failed: ${res.error}</em>` : `✅ <em>Completed: ${actionLabel}</em>`;
+                            if (res.status === 'failed') {
+                              progressDiv.innerHTML = `❌ <em>Failed: ${res.error || 'Action could not be completed'}</em>`;
+                            } else if (res.status === 'unverified' || res.verificationStatus === 'UNVERIFIED') {
+                              progressDiv.innerHTML = `⚠️ <em>Submitted, but could not verify completion: ${actionLabel}</em>`;
+                            } else {
+                              progressDiv.innerHTML = `✅ <em>Completed & Verified: ${actionLabel}</em>`;
+                            }
                          })
                          .catch(err => {
                             progressDiv.innerHTML = `❌ <em>Failed: ${err.message}</em>`;

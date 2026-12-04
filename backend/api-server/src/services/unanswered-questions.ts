@@ -1,6 +1,7 @@
-import { db, knowledgeGaps } from "@workspace/db";
+import { db, withBypassRLS, knowledgeGaps } from "@workspace/db";
 import { eq, and } from "drizzle-orm";
 import { normalizeQuestion } from "./question-normalization";
+import { activityBus } from "./activity";
 
 export interface KnowledgeGapSignal {
   projectId: string;
@@ -47,40 +48,43 @@ export async function trackKnowledgeGap(signal: KnowledgeGapSignal): Promise<voi
   const validSessionId = sessionId && UUID_RE.test(sessionId) ? sessionId : undefined;
 
   try {
-    const existing = await db.query.knowledgeGaps.findFirst({
-      where: and(
-        eq(knowledgeGaps.projectId, projectId as any),
-        eq(knowledgeGaps.normalizedQuestion, norm)
-      ),
-    });
+    await withBypassRLS(async (tx: any) => {
+      const existing = await tx.query.knowledgeGaps.findFirst({
+        where: and(
+          eq(knowledgeGaps.projectId, projectId as any),
+          eq(knowledgeGaps.normalizedQuestion, norm)
+        ),
+      });
 
-    if (existing) {
-      await db
-        .update(knowledgeGaps)
-        .set({
-          askedCount: existing.askedCount + 1,
-          sessionId: validSessionId || existing.sessionId,
-          sourceUrl: sourceUrl || existing.sourceUrl,
+      if (existing) {
+        await tx
+          .update(knowledgeGaps)
+          .set({
+            askedCount: existing.askedCount + 1,
+            sessionId: validSessionId || existing.sessionId,
+            sourceUrl: sourceUrl || existing.sourceUrl,
+            confidence,
+            reason,
+            updatedAt: new Date(),
+          })
+          .where(eq(knowledgeGaps.id, existing.id));
+      } else {
+        await tx.insert(knowledgeGaps).values({
+          projectId: projectId as any,
+          questionText: questionText.trim(),
+          normalizedQuestion: norm,
+          askedCount: 1,
+          isResolved: false,
+          sourceUrl: sourceUrl || null,
+          sessionId: (validSessionId as any) || null,
           confidence,
           reason,
+          createdAt: new Date(),
           updatedAt: new Date(),
-        })
-        .where(eq(knowledgeGaps.id, existing.id));
-    } else {
-      await db.insert(knowledgeGaps).values({
-        projectId: projectId as any,
-        questionText: questionText.trim(),
-        normalizedQuestion: norm,
-        askedCount: 1,
-        isResolved: false,
-        sourceUrl: sourceUrl || null,
-        sessionId: (validSessionId as any) || null,
-        confidence,
-        reason,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      });
-    }
+        });
+      }
+    });
+    activityBus.emitMetricsUpdate(projectId, "knowledge_gap");
   } catch (error) {
     console.error("[UNANSWERED_QUESTIONS] Failed to track knowledge gap:", error);
   }

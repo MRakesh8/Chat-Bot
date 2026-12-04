@@ -12,7 +12,7 @@ import {
 import { eq, and, sql, desc, gte } from "drizzle-orm";
 import { logger } from "../lib/logger";
 import { createNotification } from "./notifications";
-import { emitActivityEvent } from "./activity";
+import { activityBus, emitActivityEvent } from "./activity";
 
 export async function submitMessageFeedback(params: {
   projectId: string;
@@ -76,6 +76,7 @@ export async function submitMessageFeedback(params: {
       detail: params.comment ? `Visitor note: "${params.comment.slice(0, 80)}"` : `Visitor marked response as ${params.type}`,
       metadata: { messageId: params.messageId, type: params.type }
     });
+    activityBus.emitMetricsUpdate(params.projectId, "feedback");
   } catch (err) {
     logger.warn({ err }, "Failed to emit message feedback activity event");
   }
@@ -114,6 +115,7 @@ export async function submitProjectFeedback(params: {
       detail: params.comment.length > 80 ? params.comment.slice(0, 80) + "..." : params.comment,
       metadata: { category: params.category, rating: params.rating, feedbackId: feedback.id }
     });
+    activityBus.emitMetricsUpdate(params.projectId, "feedback");
   } catch (err) {
     logger.warn({ err }, "Failed to emit project feedback activity event");
   }

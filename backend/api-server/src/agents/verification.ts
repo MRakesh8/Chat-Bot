@@ -61,12 +61,23 @@ export class VerificationAgent extends BaseAgent {
   public verifySingleResult(result: any): VerificationDetails {
     const verifiedAt = new Date().toISOString();
 
-    // 1. Explicit error reporting in result object
+    // 1. Explicit error or unverified reporting in result object
     if (result.status === "failed" || result.error) {
       return {
         verified: false,
         status: "FAILED",
         reason: result.error || "Action engine reported failure.",
+      };
+    }
+
+    if (result.status === "unverified") {
+      return {
+        verified: false,
+        status: "UNVERIFIED",
+        reason:
+          result.verification?.reason ||
+          result.reason ||
+          "The request was submitted, but record creation could not be verified.",
       };
     }
 
@@ -125,8 +136,82 @@ export class VerificationAgent extends BaseAgent {
       }
     }
 
+    const rawToolName = result.toolExecuted || result.actionName || result.tool || "";
+
+    // 2.5 Authoritative verification for browser record-creation / form-submission actions
+    if (
+      rawToolName === "create_record" ||
+      rawToolName === "create_client" ||
+      rawToolName === "create_customer" ||
+      rawToolName === "fill_form"
+    ) {
+      const ver = result.verification || {};
+      const dataObj = result.data || {};
+      const recordId =
+        ver.recordId ||
+        ver.entityId ||
+        dataObj.id ||
+        dataObj.recordId ||
+        dataObj.clientId ||
+        dataObj.customerId ||
+        dataObj.client?.id ||
+        dataObj.customer?.id;
+
+      if (ver.apiObserved && typeof ver.apiStatus === "number" && ver.apiStatus >= 400) {
+        return {
+          verified: false,
+          status: "FAILED",
+          reason: `Target application API rejected request with HTTP ${ver.apiStatus}.`,
+        };
+      }
+
+      // If form was filled with submit === false (pre-fill only), verify formFound & filledFields
+      if (ver.submitted === false && ver.formFound) {
+        return {
+          verified: true,
+          status: "SUCCEEDED",
+          reason: "Form fields were filled and verified (not submitted).",
+          evidence: {
+            operation: rawToolName,
+            status: "PREFILLED",
+            verifiedAt,
+          },
+        };
+      }
+
+      // Require authoritative API 2xx + created record ID (or explicit read-back verification)
+      const hasApiSuccess =
+        Boolean(ver.apiObserved) &&
+        typeof ver.apiStatus === "number" &&
+        ver.apiStatus >= 200 &&
+        ver.apiStatus < 300;
+
+      if ((hasApiSuccess || ver.readBackVerified === true || (result.data && !result.verification)) && recordId) {
+        return {
+          verified: true,
+          status: "SUCCEEDED",
+          reason: `Record created and verified with ID ${recordId}.`,
+          evidence: {
+            operation: rawToolName,
+            entityId: String(recordId),
+            status: "CREATED",
+            changedFields: ver.filledFields ? Object.keys(ver.filledFields) : undefined,
+            verifiedAt,
+          },
+        };
+      }
+
+      return {
+        verified: false,
+        status: "UNVERIFIED",
+        reason:
+          ver.reason ||
+          "DOM interaction completed, but no authoritative API response or created record ID was observed.",
+      };
+    }
+
     // 3. Server-side tool execution results verification
-    const toolName = result.toolExecuted || result.actionName || result.tool || "";
+    const toolName = rawToolName;
     const data = result.data;
 
     // Reject if data is missing or empty object when an action was supposed to happen

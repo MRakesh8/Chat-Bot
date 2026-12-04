@@ -9,6 +9,9 @@ import { logger } from "../../lib/logger";
 import { searchProjectKnowledge } from "../knowledge";
 import { ai } from "@workspace/integrations-gemini-ai";
 import { projectApiKeys, userApiKeys } from "@workspace/db/schema";
+import { activityBus, emitActivityEvent } from "../activity";
+import { processAndSaveLead } from "../lead-detection";
+import { trackUserQuestion } from "../question-normalization";
 
 // Import adapters
 import { TimelinesAIProvider } from "./providers/timelines";
@@ -82,6 +85,17 @@ export class WhatsAppProcessor {
         // Message already exists (duplicate webhook)
         return { enqueued: false };
       }
+
+      emitActivityEvent({
+        id: `wa-in-${msg.id}`,
+        type: "message",
+        title: `WhatsApp Query (${normalized.customerName || normalized.customerIdentifier || "Customer"})`,
+        detail: normalized.text || "Inbound WhatsApp message",
+        status: "DELIVERED",
+        projectId: normalized.projectId,
+        metadata: { channel: "whatsapp", provider: normalized.provider },
+      });
+      activityBus.emitMetricsUpdate(normalized.projectId, "whatsapp_inbound");
 
       return { enqueued: true, messageId: msg.id };
     } catch (err) {
@@ -172,6 +186,17 @@ export class WhatsAppProcessor {
 
       // 4. Build Trusted Customer Context & Delegate to CoordinatorAgent -> BusinessAgent pipeline
       const userMessage = claimedMsg.content || "";
+      const procStart = Date.now();
+      if (userMessage) {
+        processAndSaveLead({
+          projectId: claimedMsg.projectId,
+          userMessage,
+        }).catch(() => {});
+        trackUserQuestion({
+          projectId: claimedMsg.projectId,
+          questionText: userMessage,
+        }).catch(() => {});
+      }
       const { CoordinatorAgent } = require("../../agents/coordinator");
       const coordinator = new CoordinatorAgent();
 
@@ -210,6 +235,16 @@ export class WhatsAppProcessor {
           status: "pending"
         });
 
+        emitActivityEvent({
+          type: "handoff",
+          title: `WhatsApp Human Handoff (${conversation.customerName || conversation.customerIdentifier})`,
+          detail: "Conversation escalated to human agent",
+          status: "PENDING",
+          projectId: claimedMsg.projectId,
+          metadata: { channel: "whatsapp", conversationId: conversation.id },
+        });
+        activityBus.emitMetricsUpdate(claimedMsg.projectId, "whatsapp_handoff");
+
         await db.update(whatsappMessages).set({ status: "ignored" }).where(eq(whatsappMessages.id, messageId));
         return;
       }
@@ -240,7 +275,7 @@ export class WhatsAppProcessor {
       }
 
       // 8. Store outbound message and finalize
-      await db.insert(whatsappMessages).values({
+      const [outboundMsg] = await db.insert(whatsappMessages).values({
         projectId: claimedMsg.projectId,
         conversationId: conversation.id,
         providerMessageId: sendResult.messageId || `out_${Date.now()}`,
@@ -251,16 +286,26 @@ export class WhatsAppProcessor {
         content: replyText,
         aiGenerated: true,
         status: "sent"
+      }).returning();
+
+      emitActivityEvent({
+        id: outboundMsg ? `wa-out-${outboundMsg.id}` : undefined,
+        type: "ai_response",
+        title: "WhatsApp AI Reply",
+        detail: replyText,
+        status: "DELIVERED",
+        projectId: claimedMsg.projectId,
+        metadata: { channel: "whatsapp", provider: connection.provider },
       });
 
       await db.update(whatsappMessages).set({ status: "processed" }).where(eq(whatsappMessages.id, messageId));
 
       // 9. Analytics
       const today = new Date();
-      today.setHours(0, 0, 0, 0);
+      today.setUTCHours(0, 0, 0, 0);
+      const waLatencyMs = Math.max(0, Date.now() - procStart);
 
       // Increment messagesReceived and aiReplies
-      // Since no unique constraint is on (project_id, date), let's find First and Update
       const existingAnalytic = await db.query.whatsappAnalytics.findFirst({
         where: and(
           eq(whatsappAnalytics.projectId, claimedMsg.projectId),
@@ -268,10 +313,14 @@ export class WhatsAppProcessor {
         )
       });
       if (existingAnalytic) {
+        const prevReplies = Math.max(0, existingAnalytic.aiReplies || 0);
+        const prevLatency = Math.max(0, existingAnalytic.averageResponseTimeMs || 0);
+        const nextLatency = prevLatency > 0 ? Math.round((prevLatency * prevReplies + waLatencyMs) / (prevReplies + 1)) : waLatencyMs;
         await db.update(whatsappAnalytics)
           .set({ 
             messagesReceived: sql`messages_received + 1`,
-            aiReplies: sql`ai_replies + 1` 
+            aiReplies: sql`ai_replies + 1`,
+            averageResponseTimeMs: nextLatency,
           })
           .where(eq(whatsappAnalytics.id, existingAnalytic.id));
       } else {
@@ -279,9 +328,11 @@ export class WhatsAppProcessor {
           projectId: claimedMsg.projectId,
           date: today,
           messagesReceived: 1,
-          aiReplies: 1
+          aiReplies: 1,
+          averageResponseTimeMs: waLatencyMs,
         });
       }
+      activityBus.emitMetricsUpdate(claimedMsg.projectId, "whatsapp_processed");
 
     } catch (err: any) {
       logger.error({ err, messageId }, "Failed to process WhatsApp message");

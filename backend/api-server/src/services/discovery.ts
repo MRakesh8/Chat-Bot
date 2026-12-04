@@ -5,15 +5,19 @@ import { eq, and } from "drizzle-orm";
 import { enqueueKnowledgeProcessing } from "../lib/queue";
 import { URL } from "url";
 import dns from "dns/promises";
+import {
+  extractReadableWebsiteContent,
+  deduplicatePagesBoilerplate,
+} from "./website-extractor";
 
 // Safe Discovery Constraints
-const MAX_PAGES = 5;
-const MAX_DEPTH = 1;
+const MAX_PAGES = 12;
+const MAX_DEPTH = 2;
 const PAGE_TIMEOUT_MS = 10000;
 const TOTAL_JOB_TIMEOUT_MS = 45000;
 const MAX_RESPONSE_SIZE = 5 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
-const CONCURRENCY_LIMIT = 2;
+const CONCURRENCY_LIMIT = 3;
 
 interface CapabilityEvidence {
   signalType: string;
@@ -131,22 +135,52 @@ export class WebsiteDiscoveryService {
     throw new Error("Max redirects exceeded");
   }
 
+  private static SKIP_EXTENSIONS_RE = /\.(?:png|jpe?g|gif|svg|webp|ico|css|js|mjs|woff2?|ttf|eot|pdf|zip|tar|gz|mp4|mp3|webm|avi|mov|xml|json)$/i;
+
+  private static normalizeDiscoveredUrl(raw: string, baseUrl: URL): string | null {
+    try {
+      const resolvedUrl = new URL(raw, baseUrl);
+      if (resolvedUrl.hostname !== baseUrl.hostname) return null;
+      if (resolvedUrl.protocol !== "http:" && resolvedUrl.protocol !== "https:") return null;
+      if (this.SKIP_EXTENSIONS_RE.test(resolvedUrl.pathname)) return null;
+      resolvedUrl.hash = "";
+      for (const param of ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "fbclid", "gclid"]) {
+        resolvedUrl.searchParams.delete(param);
+      }
+      return resolvedUrl.toString();
+    } catch {
+      return null;
+    }
+  }
+
   private static extractLinks(html: string, baseUrl: URL): string[] {
     const navLinks = [...html.matchAll(/<a[^>]+href=["']([^"']+)["']/gi)].map(m => m[1]);
     const validInternalUrls: string[] = [];
     
     for (const link of navLinks) {
-      try {
-        const resolvedUrl = new URL(link, baseUrl);
-        // Same-domain restriction
-        if (resolvedUrl.hostname === baseUrl.hostname && (resolvedUrl.protocol === "http:" || resolvedUrl.protocol === "https:")) {
-           validInternalUrls.push(resolvedUrl.toString());
-        }
-      } catch (e) {
-        // Ignore invalid URLs
+      const normalized = this.normalizeDiscoveredUrl(link, baseUrl);
+      if (normalized) {
+        validInternalUrls.push(normalized);
       }
     }
     return [...new Set(validInternalUrls)];
+  }
+
+  private static async fetchSitemapUrls(baseUrl: URL, isLocalDev = false): Promise<string[]> {
+    try {
+      const sitemapUrl = `${baseUrl.origin}/sitemap.xml`;
+      const { html: xml } = await this.fetchWithRedirectProtection(sitemapUrl, 2, isLocalDev);
+      if (!xml || !xml.includes("<loc>")) return [];
+      const locs = [...xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)].map((m) => m[1].trim());
+      const valid: string[] = [];
+      for (const loc of locs.slice(0, 50)) {
+        const normalized = this.normalizeDiscoveredUrl(loc, baseUrl);
+        if (normalized) valid.push(normalized);
+      }
+      return [...new Set(valid)];
+    } catch {
+      return [];
+    }
   }
 
   public static classifyPageUrl(urlStr: string, pageTitle = ""): { category: string; priority: number } {
@@ -564,6 +598,17 @@ export class WebsiteDiscoveryService {
                    queue.push({ url: link, depth: item.depth + 1, priority: linkClassification.priority });
                  }
                }
+               // Seed sitemap.xml URLs on homepage discovery
+               if (item.depth === 0) {
+                 const sitemapUrls = await this.fetchSitemapUrls(finalUrl, isLocalDev);
+                 for (const sUrl of sitemapUrls) {
+                   allExtractedLinks.add(sUrl);
+                   if (!visitedUrls.has(sUrl) && !queue.some((q) => q.url === sUrl)) {
+                     const linkClassification = this.classifyPageUrl(sUrl);
+                     queue.push({ url: sUrl, depth: 1, priority: linkClassification.priority });
+                   }
+                 }
+               }
             }
           } catch (e: any) {
              logger.warn({ url: item.url, err: e.message }, "[DISCOVERY] Failed to fetch sub-page");
@@ -598,17 +643,33 @@ export class WebsiteDiscoveryService {
         platform
       };
 
+      // Cleanly extract readable main content & deduplicate boilerplate across crawled pages
+      const extractedPages = deduplicatePagesBoilerplate(
+        crawledPagesHtml
+          .map((pageItem) => {
+            const extracted = extractReadableWebsiteContent(pageItem.html, pageItem.url);
+            return {
+              url: pageItem.url,
+              title: extracted.title || pageItem.title || "Website Page",
+              text: extracted.text,
+              isEmpty: extracted.isEmpty,
+            };
+          })
+          .filter((p) => !p.isEmpty && p.text.trim().length > 0)
+      );
+
       // Freshness & Upsert Strategy for Knowledge Sources (Multi-Page Indexing)
       const sourceIdsToProcess: string[] = [];
-      for (const pageItem of crawledPagesHtml) {
+      for (const pageItem of extractedPages) {
         const [existingSource] = await db.select().from(knowledgeSources).where(and(eq(knowledgeSources.projectId, projectId), eq(knowledgeSources.sourceUrl, pageItem.url)));
         
         if (existingSource) {
            await db.update(knowledgeSources)
              .set({
                title: pageItem.title || "Website Page",
-               rawContent: pageItem.html,
-               status: "pending"
+               rawContent: pageItem.text,
+               status: "pending",
+               lastError: null,
              })
              .where(eq(knowledgeSources.id, existingSource.id));
            sourceIdsToProcess.push(existingSource.id);
@@ -618,7 +679,7 @@ export class WebsiteDiscoveryService {
              sourceType: "website",
              sourceUrl: pageItem.url,
              title: pageItem.title || "Website Page",
-             rawContent: pageItem.html,
+             rawContent: pageItem.text,
              status: "pending"
            }).returning();
            sourceIdsToProcess.push(newSource.id);

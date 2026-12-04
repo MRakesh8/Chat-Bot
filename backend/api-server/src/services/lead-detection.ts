@@ -1,6 +1,6 @@
 import { db, widgetLeads } from "@workspace/db";
 import { eq, and, or, sql } from "drizzle-orm";
-import { emitActivityEvent } from "./activity";
+import { activityBus, emitActivityEvent } from "./activity";
 import { createNotification } from "./notifications";
 
 export interface LeadScoreConfig {
@@ -196,6 +196,7 @@ export async function processAndSaveLead(params: {
           sessionId: resLead.sessionId || undefined,
           metadata: { score: resLead.score, scoreValue: resLead.scoreValue }
         });
+        activityBus.emitMetricsUpdate(String(projectId), "lead_updated");
 
         // Smart notification for lead update (e.g. contact info provided)
         createNotification({
@@ -243,6 +244,7 @@ export async function processAndSaveLead(params: {
           sessionId: inserted.sessionId || undefined,
           metadata: { score: inserted.score, scoreValue: inserted.scoreValue }
         });
+        activityBus.emitMetricsUpdate(String(projectId), "lead_created");
 
         // Smart notification for new lead
         createNotification({

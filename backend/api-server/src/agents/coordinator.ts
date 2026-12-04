@@ -212,12 +212,11 @@ export class CoordinatorAgent extends BaseAgent {
       };
     }
 
-    // Evaluate overall workflow outcome
+    // Evaluate overall workflow outcome — require both step completion AND authoritative verification
     const hasFailures = executedSteps.some((s) => s.status === "FAILED");
     const completedCount = executedSteps.filter((s) => s.status === "COMPLETED").length;
-    const allCompleted = completedCount === plan.length && !hasFailures;
-
     const verificationSummary = this.verificationAgent.verifyWorkflow(executedSteps);
+    const allCompleted = completedCount === plan.length && !hasFailures && verificationSummary.allVerified;
 
     // Build user-facing response summary
     const stepDescriptions = executedSteps.map((s) => {
@@ -225,14 +224,22 @@ export class CoordinatorAgent extends BaseAgent {
       return `${mark} Step: ${s.description} (${s.status})`;
     }).join("\n");
 
+    const finalStatus = allCompleted
+      ? "COMPLETED"
+      : verificationSummary.unverifiedCount > 0 && !hasFailures
+        ? "UNVERIFIED"
+        : "FAILED";
+
     const finalResponse = allCompleted
-      ? `Successfully executed all ${completedCount} workflow steps:\n${stepDescriptions}`
-      : `Workflow stopped: ${completedCount}/${plan.length} steps completed.\n${stepDescriptions}`;
+      ? `Successfully executed and verified all ${completedCount} workflow steps:\n${stepDescriptions}`
+      : finalStatus === "UNVERIFIED"
+        ? `The request was submitted, but I could not verify whether the operation succeeded:\n${stepDescriptions}`
+        : `Workflow stopped: ${completedCount}/${plan.length} steps completed.\n${stepDescriptions}`;
 
     return {
       success: allCompleted,
       data: {
-        status: allCompleted ? "COMPLETED" : "FAILED",
+        status: finalStatus,
         executionId,
         steps: executedSteps,
         completedCount,
@@ -258,29 +265,49 @@ export class CoordinatorAgent extends BaseAgent {
         const [execRecord] = await db.select().from(workflowExecutions).where(eq(workflowExecutions.id, executionId));
         if (!execRecord) return { success: false, error: "Execution not found" };
 
-        let status = result.status; // success or failed
-
-        // Verification Step for browser actions
-        const verRes = await this.verificationAgent.execute({
-          projectId, sessionId, payload: { result }
-        });
-
-        if (!verRes.data?.verified) {
-          status = "failed";
-        }
-
         const [currentStep] = await db.select().from(executionSteps)
           .where(eq(executionSteps.id, result.actionId));
 
-        if (status === "failed") {
+        if (!currentStep || currentStep.executionId !== executionId) {
+          return { success: false, error: "Execution step not found or does not belong to this execution" };
+        }
+
+        if (result.status === "cancelled") {
+          await db.update(executionSteps).set({ status: "cancelled" }).where(eq(executionSteps.id, result.actionId));
+          await db.update(workflowExecutions).set({ status: "cancelled" }).where(eq(workflowExecutions.id, executionId));
+          return { success: false, data: { status: "CANCELLED", response: "The action was cancelled." } };
+        }
+
+        // Verification Step for browser actions (never trust client status blindly)
+        const verRes = await this.verificationAgent.execute({
+          projectId, sessionId, payload: { result: { ...result, tool: result.tool || currentStep.actionType } }
+        });
+
+        const verStatus = verRes.data?.status;
+        if (verStatus === "UNVERIFIED") {
+          // Do NOT blindly retry write/create actions when outcome is uncertain (prevents duplicate records)
+          await db.update(executionSteps).set({ status: "unverified", error: verRes.data?.reason }).where(eq(executionSteps.id, result.actionId));
+          await db.update(workflowExecutions).set({ status: "unverified" }).where(eq(workflowExecutions.id, executionId));
+          return {
+            success: false,
+            data: {
+              status: "UNVERIFIED",
+              response: "The request was submitted, but I could not verify whether the record was created.",
+              reason: verRes.data?.reason,
+            },
+          };
+        }
+
+        if (!verRes.data?.verified) {
+          const isWriteAction = ["create_record", "create_client", "create_customer", "fill_form"].includes(currentStep.actionType);
           const retryCount = (currentStep?.retryCount || 0) + 1;
-          if (retryCount <= 3) {
+          if (!isWriteAction && retryCount <= 3) {
             await db.update(executionSteps).set({ status: "retry", retryCount }).where(eq(executionSteps.id, result.actionId));
             return { success: true, data: { action: { ...currentStep, type: "retry" }, executionId } };
           } else {
-            await db.update(executionSteps).set({ status: "failed_final" }).where(eq(executionSteps.id, result.actionId));
+            await db.update(executionSteps).set({ status: "failed_final", error: verRes.data?.reason || result.error }).where(eq(executionSteps.id, result.actionId));
             await db.update(workflowExecutions).set({ status: "failed" }).where(eq(workflowExecutions.id, executionId));
-            return { success: true, data: { status: "failed_final" } };
+            return { success: false, data: { status: "FAILED", response: verRes.data?.reason || "The action could not be completed." } };
           }
         }
 
