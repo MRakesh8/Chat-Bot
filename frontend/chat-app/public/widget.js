@@ -810,7 +810,7 @@
 
       ${r.respectReducedMotion ? `
       @media (prefers-reduced-motion: reduce) {
-        .chat-panel, .floating-button, .typing-dot, .send-btn, .fb-btn, .mic-btn, .message, .status-dot, .voice-dot, .voice-bar {
+        .chat-panel, .floating-button, .typing-dot, .send-btn, .fb-btn, .mic-btn, .message, .status-dot, .voice-dot, .voice-wave-bar {
           transition: none !important;
           animation: none !important;
         }
@@ -924,18 +924,29 @@
 
       .input-wrapper {
         display: flex;
+        flex-direction: column;
         background: var(--input-bg);
         border: ${r.borderWidth}px solid var(--border-color);
-        border-radius: ${inputRadius};
+        border-radius: ${inputRadius === '9999px' ? '22px' : inputRadius};
         padding: 4px 6px 4px 14px;
-        align-items: center;
-        gap: 6px;
+        gap: 4px;
         transition: border-color 0.2s ease, box-shadow 0.2s ease;
       }
 
-      .input-wrapper:focus-within {
+      .input-wrapper:focus-within,
+      .input-wrapper[data-voice-state="listening"],
+      .input-wrapper[data-voice-state="speech"],
+      .input-wrapper[data-voice-state="processing"] {
         border-color: var(--primary);
         box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.2);
+      }
+
+      .composer-main-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        width: 100%;
+        min-width: 0;
       }
 
       .input-wrapper input {
@@ -958,22 +969,23 @@
         background: none;
         border: none;
         color: var(--placeholder-text);
-        width: 30px; height: 30px;
+        width: 32px; height: 32px;
         border-radius: 50%;
         display: flex; align-items: center; justify-content: center;
         cursor: pointer;
         flex-shrink: 0;
-        transition: color 0.15s ease, background-color 0.15s ease, opacity 0.15s ease;
+        transition: color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
       }
       .mic-btn:hover:not(:disabled) { color: var(--input-text); background: rgba(255,255,255,0.08); }
       .mic-btn.listening {
         color: #ef4444;
-        background: rgba(239, 68, 68, 0.15);
-        animation: micPulse 1.2s ease-in-out infinite;
+        background: rgba(239, 68, 68, 0.16);
+        box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.35);
+        animation: micPulse 1.6s ease-in-out infinite;
       }
       @keyframes micPulse {
-        0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.4); }
-        50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
+        0%, 100% { box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.35); }
+        50% { box-shadow: 0 0 0 5px rgba(239, 68, 68, 0.12); }
       }
       .mic-btn:disabled { opacity: 0.38; cursor: not-allowed; }
       .mic-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; }
@@ -982,26 +994,48 @@
         display: none;
         align-items: center;
         justify-content: space-between;
+        flex-wrap: wrap;
         gap: 8px;
-        padding: 6px 10px;
-        margin-bottom: 8px;
-        border-radius: 10px;
+        padding: 6px 6px 6px 2px;
+        border-top: 1px solid var(--border-color);
         font-size: 11px;
-        background: var(--input-bg);
-        border: 1px solid var(--border-color);
         color: var(--input-text);
+        width: 100%;
+        min-width: 0;
       }
       .voice-status-bar.visible { display: flex; }
-      .voice-status-bar.error { border-color: rgba(239, 68, 68, 0.45); color: #f87171; }
+      .voice-status-bar.error { color: #f87171; border-top-color: rgba(239, 68, 68, 0.35); }
       .voice-status-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
-      .voice-dot { width: 7px; height: 7px; border-radius: 50%; background: #ef4444; flex-shrink: 0; animation: micPulse 1.2s infinite; }
-      .voice-bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 12px; flex-shrink: 0; }
-      .voice-bar { width: 2px; background: #ef4444; border-radius: 2px; height: 4px; animation: voiceWave 0.7s ease-in-out infinite alternate; }
-      .voice-bar:nth-child(2) { animation-delay: 0.15s; height: 10px; }
-      .voice-bar:nth-child(3) { animation-delay: 0.3s; height: 7px; }
-      @keyframes voiceWave {
-        from { height: 3px; opacity: 0.6; }
-        to { height: 12px; opacity: 1; }
+      .voice-dot { width: 7px; height: 7px; border-radius: 50%; background: #ef4444; flex-shrink: 0; }
+      .voice-state-label { font-size: 11px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .voice-waveform {
+        display: flex;
+        align-items: center;
+        gap: 2.5px;
+        height: 20px;
+        flex: 1;
+        min-width: 48px;
+        max-width: 140px;
+        overflow: hidden;
+      }
+      .voice-wave-bar {
+        width: 2.5px;
+        height: 4px;
+        border-radius: 9999px;
+        background: var(--primary);
+        opacity: 0.85;
+        transition: height 0.08s ease;
+        flex-shrink: 0;
+      }
+      .voice-waveform[data-waveform-mode="fallback"] .voice-wave-bar {
+        animation: voiceWaveFallback 0.9s ease-in-out infinite alternate;
+      }
+      .voice-waveform[data-waveform-mode="fallback"] .voice-wave-bar:nth-child(2n) { animation-delay: 0.15s; }
+      .voice-waveform[data-waveform-mode="fallback"] .voice-wave-bar:nth-child(3n) { animation-delay: 0.3s; }
+      .voice-waveform[data-waveform-mode="fallback"] .voice-wave-bar:nth-child(5n) { animation-delay: 0.45s; }
+      @keyframes voiceWaveFallback {
+        from { height: 4px; opacity: 0.55; }
+        to { height: 16px; opacity: 0.95; }
       }
       .voice-status-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
       .voice-lang-select {
@@ -1016,16 +1050,22 @@
         outline: none;
       }
       .voice-action-btn {
-        background: rgba(255,255,255,0.08);
+        background: rgba(255,255,255,0.09);
         color: inherit;
-        border: none;
+        border: 1px solid var(--border-color);
         border-radius: 6px;
-        padding: 2px 7px;
+        padding: 3px 8px;
         font-size: 10px;
         font-weight: 600;
         cursor: pointer;
+        white-space: nowrap;
       }
-      .voice-action-btn:hover { background: rgba(255,255,255,0.16); }
+      .voice-action-btn:hover { background: rgba(255,255,255,0.18); }
+      .voice-action-btn.stop-primary {
+        background: rgba(239, 68, 68, 0.16);
+        border-color: rgba(239, 68, 68, 0.35);
+        color: #fca5a5;
+      }
 
       .send-btn {
         background: var(--send-btn-bg);
@@ -1460,25 +1500,28 @@
         <option value="ta-IN" ${activeVoiceLang === 'ta-IN' ? 'selected' : ''}>தமிழ் (TA)</option>
       </select>
     ` : '';
+    const waveformBarsHtml = Array.from({ length: 16 }, () => '<span class="voice-wave-bar"></span>').join('');
     return `
-      <div class="voice-status-bar" id="voice-status-bar" role="status" aria-live="polite">
-        <div class="voice-status-left">
-          <span class="voice-dot" id="voice-dot"></span>
-          <span class="voice-bars" id="voice-bars" aria-hidden="true"><span class="voice-bar"></span><span class="voice-bar"></span><span class="voice-bar"></span></span>
-          <span id="voice-status-text">Listening… Speak now</span>
+      <form id="chat-form" class="input-wrapper" data-voice-state="idle">
+        <div class="composer-main-row">
+          <input type="text" id="chat-input" placeholder="${escapeHtmlText(config.inputPlaceholder || "Ask a question...")}" autocomplete="off" aria-label="${escapeHtmlText(config.inputPlaceholder || "Type a message")}">
+          ${micHtml}
+          <button type="submit" class="send-btn" aria-label="Send message">
+             <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+          </button>
         </div>
-        <div class="voice-status-actions">
-          ${langSelectorHtml}
-          <button type="button" class="voice-action-btn" id="voice-stop-btn" aria-label="Stop voice recording">Stop</button>
-          <button type="button" class="voice-action-btn" id="voice-cancel-btn" aria-label="Cancel voice recording">Cancel</button>
+        <div class="voice-status-bar" id="voice-status-bar" role="status" aria-live="polite">
+          <div class="voice-status-left">
+            <span class="voice-dot" id="voice-dot"></span>
+            <span class="voice-state-label" id="voice-status-text">Listening…</span>
+            <div class="voice-waveform" id="voice-waveform" data-waveform-mode="fallback" aria-hidden="true">${waveformBarsHtml}</div>
+          </div>
+          <div class="voice-status-actions">
+            ${langSelectorHtml}
+            <button type="button" class="voice-action-btn stop-primary" id="voice-stop-btn" aria-label="Stop voice recording">Stop</button>
+            <button type="button" class="voice-action-btn" id="voice-cancel-btn" aria-label="Cancel voice recording">Cancel</button>
+          </div>
         </div>
-      </div>
-      <form id="chat-form" class="input-wrapper">
-        <input type="text" id="chat-input" placeholder="${escapeHtmlText(config.inputPlaceholder || "Ask a question...")}" autocomplete="off" aria-label="${escapeHtmlText(config.inputPlaceholder || "Type a message")}">
-        ${micHtml}
-        <button type="submit" class="send-btn" aria-label="Send message">
-           <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-        </button>
       </form>
       ${r.showPoweredBy ? `<div class="powered-by">Powered by NOVA AI</div>` : ''}
     `;
@@ -1811,7 +1854,8 @@
       const voiceStatusBar = shadow.querySelector('#voice-status-bar');
       const voiceStatusText = shadow.querySelector('#voice-status-text');
       const voiceDot = shadow.querySelector('#voice-dot');
-      const voiceBars = shadow.querySelector('#voice-bars');
+      const voiceWaveform = shadow.querySelector('#voice-waveform');
+      const voiceWaveBars = voiceWaveform ? Array.from(voiceWaveform.querySelectorAll('.voice-wave-bar')) : [];
       const voiceStopBtn = shadow.querySelector('#voice-stop-btn');
       const voiceCancelBtn = shadow.querySelector('#voice-cancel-btn');
       const voiceLangSelect = shadow.querySelector('#voice-lang-select');
@@ -1833,6 +1877,95 @@
       let initialSpeechTimer = null;
       let silenceTimer = null;
       let restartTimer = null;
+
+      // Live audio-level waveform state (AnalyserNode with graceful CSS fallback)
+      let audioCtx = null;
+      let mediaStream = null;
+      let waveformRafId = null;
+
+      const prefersReducedMotion = () => {
+        try {
+          return Boolean(r.respectReducedMotion && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        } catch (_) {
+          return false;
+        }
+      };
+
+      const stopAudioWaveform = () => {
+        if (waveformRafId) {
+          cancelAnimationFrame(waveformRafId);
+          waveformRafId = null;
+        }
+        if (mediaStream) {
+          try {
+            mediaStream.getTracks().forEach((t) => t.stop());
+          } catch (_) {}
+          mediaStream = null;
+        }
+        if (audioCtx) {
+          try {
+            if (typeof audioCtx.close === 'function' && audioCtx.state !== 'closed') {
+              audioCtx.close().catch(() => {});
+            }
+          } catch (_) {}
+          audioCtx = null;
+        }
+        voiceWaveBars.forEach((bar) => {
+          bar.style.height = '4px';
+        });
+        if (voiceWaveform) {
+          voiceWaveform.setAttribute('data-waveform-mode', 'fallback');
+        }
+      };
+
+      const startAudioWaveform = async () => {
+        if (!voiceWaveform) return;
+        if (prefersReducedMotion()) {
+          voiceWaveform.setAttribute('data-waveform-mode', 'reduced-motion');
+          return;
+        }
+        voiceWaveform.setAttribute('data-waveform-mode', 'fallback');
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+          return;
+        }
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          if (!isListening) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          mediaStream = stream;
+          audioCtx = new AudioCtx();
+          const source = audioCtx.createMediaStreamSource(stream);
+          const analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 64;
+          source.connect(analyser);
+          const dataArray = new Uint8Array(analyser.frequencyBinCount);
+          voiceWaveform.setAttribute('data-waveform-mode', 'live');
+
+          const tick = () => {
+            if (!isListening || !mediaStream) return;
+            analyser.getByteFrequencyData(dataArray);
+            const len = voiceWaveBars.length || 1;
+            for (let i = 0; i < len; i++) {
+              const binIdx = Math.min(dataArray.length - 1, Math.floor((i / len) * (dataArray.length * 0.75)));
+              const norm = (dataArray[binIdx] || 0) / 255;
+              const px = Math.max(4, Math.round(4 + norm * 16));
+              voiceWaveBars[i].style.height = `${px}px`;
+            }
+            waveformRafId = requestAnimationFrame(tick);
+          };
+          waveformRafId = requestAnimationFrame(tick);
+        } catch (_) {
+          // Graceful visual fallback when getUserMedia/AudioContext is unavailable or blocked
+          if (voiceWaveform) voiceWaveform.setAttribute('data-waveform-mode', 'fallback');
+        }
+      };
+
+      const setComposerVoiceState = (state) => {
+        if (form) form.setAttribute('data-voice-state', state);
+      };
 
       const getSelectedVoiceLang = () => {
         const stored = sessionStorage.getItem(storageKeyVoiceLang);
@@ -1866,19 +1999,21 @@
         if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
       };
 
-      const showVoiceStatus = (message, isError) => {
+      const showVoiceStatus = (message, isError, stateName) => {
         if (!voiceStatusBar || !voiceStatusText) return;
         if (errorHideTimer) { clearTimeout(errorHideTimer); errorHideTimer = null; }
         voiceStatusText.textContent = message;
         voiceStatusBar.classList.add('visible');
         voiceStatusBar.classList.toggle('error', Boolean(isError));
+        setComposerVoiceState(isError ? 'error' : (stateName || 'listening'));
         if (voiceDot) voiceDot.style.display = isError ? 'none' : 'inline-block';
-        if (voiceBars) voiceBars.style.display = isError ? 'none' : 'inline-flex';
+        if (voiceWaveform) voiceWaveform.style.display = isError ? 'none' : 'flex';
         if (voiceStopBtn) voiceStopBtn.style.display = isError ? 'none' : 'inline-block';
         if (voiceCancelBtn) voiceCancelBtn.textContent = isError ? 'Dismiss' : 'Cancel';
         if (isError) {
           errorHideTimer = setTimeout(() => {
             voiceStatusBar.classList.remove('visible', 'error');
+            setComposerVoiceState('idle');
           }, 5000);
         }
       };
@@ -1888,14 +2023,17 @@
         if (voiceStatusBar) {
           voiceStatusBar.classList.remove('visible', 'error');
         }
+        setComposerVoiceState('idle');
       };
 
       const finalizeListeningUi = () => {
         clearAllVoiceTimers();
+        stopAudioWaveform();
         isListening = false;
         activeRecognition = null;
         micBtn.classList.remove('listening');
         micBtn.setAttribute('aria-pressed', 'false');
+        setComposerVoiceState('stopped');
       };
 
       const stopRecognition = (cancel) => {
@@ -1999,9 +2137,9 @@
           const combined = [preRecordingValue.trim(), finalizedTranscript, interim].filter(Boolean).join(' ');
           input.value = combined;
           if (interim) {
-            showVoiceStatus("Transcribing…", false);
+            showVoiceStatus("Transcribing…", false, "processing");
           } else {
-            showVoiceStatus(rawChoice === 'ta-IN' ? "Listening (தமிழ்)…" : "Listening… Speak now", false);
+            showVoiceStatus(rawChoice === 'ta-IN' ? "Speech detected (தமிழ்)" : "Speech detected", false, "speech");
           }
         };
 
@@ -2089,9 +2227,12 @@
 
         if (navigator.permissions && typeof navigator.permissions.query === 'function') {
           try {
-            const perm = await navigator.permissions.query({ name: 'microphone' });
+            const perm = await Promise.race([
+              navigator.permissions.query({ name: 'microphone' }),
+              new Promise((resolve) => setTimeout(() => resolve(null), 150))
+            ]);
             if (perm && perm.state === 'denied') {
-              showVoiceStatus("Microphone permission denied. Please enable it in browser settings.", true);
+              showVoiceStatus("Microphone permission denied. Please enable it in browser settings.", true, "error");
               return;
             }
           } catch (_) {}
@@ -2110,7 +2251,8 @@
           const rawChoice = getRawVoiceChoice();
           micBtn.classList.add('listening');
           micBtn.setAttribute('aria-pressed', 'true');
-          showVoiceStatus(rawChoice === 'ta-IN' ? "Listening (தமிழ்)…" : "Listening… Speak now", false);
+          showVoiceStatus(rawChoice === 'ta-IN' ? "Listening (தமிழ்)…" : "Listening… Speak now", false, "listening");
+          startAudioWaveform();
 
           startRecognitionInstance(SpeechRecognition);
         } catch (_) {
