@@ -7,7 +7,7 @@ import { JSDOM } from "jsdom";
 const widgetJsPath = path.resolve(process.cwd(), "public/widget.js");
 const widgetCode = fs.readFileSync(widgetJsPath, "utf-8");
 
-async function mountWidget({ configOverrides = {}, speechRecognitionMock = undefined } = {}) {
+async function mountWidget({ configOverrides = {}, speechRecognitionMock = undefined, previewMode = false } = {}) {
   const dom = new JSDOM(
     `<!DOCTYPE html><html><head></head><body><script data-widget-token="tok_test_123" data-api-url="http://localhost:5000"></script></body></html>`,
     { url: "https://customer.example.com/", runScripts: "outside-only" }
@@ -18,6 +18,9 @@ async function mountWidget({ configOverrides = {}, speechRecognitionMock = undef
 
   window.requestAnimationFrame = (cb) => setTimeout(cb, 0);
   window.cancelAnimationFrame = (id) => clearTimeout(id);
+  if (previewMode) {
+    window.__NOVA_PREVIEW_MODE__ = true;
+  }
 
   if (speechRecognitionMock) {
     window.SpeechRecognition = speechRecognitionMock;
@@ -208,9 +211,9 @@ test("Microphone handles permission denied, no-speech, and network errors cleanl
 
   for (const [code, expectedRegex] of [
     ["not-allowed", /permission denied/i],
-    ["no-speech", /no speech detected/i],
     ["network", /network error/i],
     ["audio-capture", /no microphone found/i],
+    ["language-not-supported", /not supported/i],
   ]) {
     await micBtn.click();
     await new Promise((r) => setTimeout(r, 10));
@@ -292,4 +295,103 @@ test("Widget handles SSE streaming, conversation history, feedback buttons, and 
   const savedHistory = JSON.parse(window.sessionStorage.getItem("aria_widget_history_tok_test_123") || "[]");
   assert.equal(savedHistory.length, 2, "Conversation history must persist user and assistant messages");
 });
+
+test("Preview mode updates Shadow DOM immediately via postMessage without Save", async () => {
+  const { window } = await mountWidget({
+    previewMode: true,
+    configOverrides: {
+      botName: "Initial Bot",
+      appearance: { themeMode: "dark", showMicrophone: false },
+    },
+  });
+
+  window.postMessage(
+    {
+      type: "NOVA_PREVIEW_UPDATE_CONFIG",
+      config: {
+        botName: "Updated Bot",
+        themeColor: "#10B981",
+        position: "bottom-left",
+        displayMode: "floating",
+        welcomeMessage: "Hi!",
+        inputPlaceholder: "Ask...",
+        onlineStatus: "Online",
+        appearance: { themeMode: "light", showMicrophone: true, microphoneEnabled: true, panelWidth: 420, panelHeight: 640 },
+      },
+    },
+    "*"
+  );
+  await new Promise((r) => setTimeout(r, 20));
+
+  const root = window.document.getElementById("aria-ai-widget-root-tok_test_123");
+  const liveShadow = root.shadowRoot;
+  assert.equal(liveShadow.querySelector(".title")?.textContent, "Updated Bot");
+  assert.ok(liveShadow.querySelector("#mic-btn"), "Mic button must appear immediately when showMicrophone is toggled ON");
+  const css = liveShadow.querySelector("style")?.textContent || "";
+  assert.ok(css.includes("width: 420px"), "Panel width update must reflect immediately");
+});
+
+test("Tamil (ta-IN) and English (en-IN) language selection, no silent fallback, and bounded restart", async () => {
+  const startedLangs = [];
+  let startCount = 0;
+  let latestRec = null;
+
+  class MockSpeechRecognition {
+    constructor() {
+      latestRec = this;
+    }
+    start() {
+      startCount += 1;
+      startedLangs.push(this.lang);
+    }
+    stop() {
+      if (this.onend) this.onend();
+    }
+    abort() {
+      if (this.onend) this.onend();
+    }
+  }
+
+  const { window, shadow } = await mountWidget({
+    speechRecognitionMock: MockSpeechRecognition,
+    configOverrides: {
+      appearance: {
+        showMicrophone: true,
+        microphoneEnabled: true,
+        voiceLanguage: "ta-IN",
+        allowVisitorVoiceLanguage: true,
+      },
+    },
+  });
+
+  const micBtn = shadow.querySelector("#mic-btn");
+  const langSelect = shadow.querySelector("#voice-lang-select");
+  const statusText = shadow.querySelector("#voice-status-text");
+
+  assert.equal(langSelect?.value, "ta-IN", "Default configured Tamil language must be selected");
+
+  await micBtn.click();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(startedLangs[0], "ta-IN", "Recognition must start with ta-IN");
+  assert.equal(latestRec.continuous, true, "continuous must be true to avoid premature 1-2s cutoff");
+
+  // Simulate unexpected premature end while still in initial listening window -> bounded restart (max 3)
+  latestRec.onend();
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(startCount, 2, "Must perform bounded restart on premature onend");
+
+  // Simulate Tamil unsupported error -> must NOT silently switch to English
+  latestRec.onerror({ error: "language-not-supported" });
+  assert.match(statusText?.textContent || "", /Tamil \(ta-IN\) speech recognition is not supported/i);
+
+  // Switch visitor language to en-IN and verify persistence in sessionStorage
+  langSelect.value = "en-IN";
+  langSelect.dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.equal(window.sessionStorage.getItem("aria_widget_voice_lang_tok_test_123"), "en-IN");
+
+  await micBtn.click();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(startedLangs[startedLangs.length - 1], "en-IN", "Recognition must use updated en-IN language");
+});
+
 

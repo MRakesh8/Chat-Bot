@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "../../contexts/AuthContext";
 import { apiUrl } from "@/lib/api-url";
@@ -13,12 +13,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Loader2, Save, Info, Copy, Check, Sparkles, Download, Upload, Search,
   Monitor, Tablet, Smartphone, X, Play, AlertCircle, RotateCcw, Palette,
-  Sliders, Code, Eye, Layout, UserCheck, MessageSquare, Zap, Maximize2, Minimize2, Mic
+  Sliders, Code, Eye, Layout, UserCheck, MessageSquare, Zap
 } from "lucide-react";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from "@/components/ui/tooltip";
 
-import { validateCSS, scopeCSS } from "@/lib/css-validator";
+import { validateCSS } from "@/lib/css-validator";
 import {
   DEFAULT_WIDGET_APPEARANCE,
   PANEL_SIZE_PRESETS,
@@ -271,12 +271,21 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
     appearance: { ...DEFAULT_WIDGET_APPEARANCE },
   });
 
-  // Preview interactive chat messages & state
-  const [previewMessages, setPreviewMessages] = useState<Array<{ role: "bot" | "user"; text: string; time: string }>>([]);
-  const [previewInput, setPreviewInput] = useState("");
-  const [previewTyping, setPreviewTyping] = useState(false);
-  const [previewOpen, setPreviewOpen] = useState(true);
-  const [previewExpanded, setPreviewExpanded] = useState(false);
+  // Unsaved/saved tracking & tab state
+  const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
+  const [saveFeedback, setSaveFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
+  const [activeTab, setActiveTab] = useState<string>("layout");
+
+  // True Viewport Preview states
+  const [previewMode, setPreviewMode] = useState<"desktop" | "tablet" | "mobile">("desktop");
+  const [viewportDimensions, setViewportDimensions] = useState<{ width: number; height: number; label: string }>({
+    width: 1440,
+    height: 900,
+    label: "1440 × 900",
+  });
+  const previewContainerRef = useRef<HTMLDivElement | null>(null);
+  const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const [containerBox, setContainerBox] = useState<{ width: number; height: number }>({ width: 560, height: 560 });
 
   // Custom CSS states
   const [editorCss, setEditorCss] = useState("");
@@ -284,7 +293,6 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
 
   // Custom CSS Assistant states
   const [isAssistantOpen, setIsAssistantOpen] = useState(false);
-  const [previewMode, setPreviewMode] = useState<"desktop" | "tablet" | "mobile">("desktop");
   const [parsedSelectors, setParsedSelectors] = useState<any[]>([]);
   const [selectorSearch, setSelectorSearch] = useState("");
   const [selectedSelector, setSelectedSelector] = useState<any>(null);
@@ -329,16 +337,59 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
       };
 
       if (initialCss && val.error === "This does not appear to be CSS") {
-        setFormData({ ...mergedFormData, customCss: "" });
+        const cleaned = { ...mergedFormData, customCss: "" };
+        setFormData(cleaned);
+        setSavedSnapshot(JSON.stringify(cleaned));
         setEditorCss("");
         setValidationError(null);
       } else {
         setFormData(mergedFormData);
+        setSavedSnapshot(JSON.stringify(mergedFormData));
         setEditorCss(initialCss);
         setValidationError(val.valid ? null : val.error || "Invalid CSS syntax");
       }
+      setSaveFeedback(null);
     }
   }, [settings]);
+
+  const hasUnsavedChanges = useMemo(() => {
+    if (!savedSnapshot) return false;
+    return JSON.stringify(formData) !== savedSnapshot;
+  }, [formData, savedSnapshot]);
+
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (hasUnsavedChanges) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [hasUnsavedChanges]);
+
+  useEffect(() => {
+    const el = previewContainerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const { width, height } = entry.contentRect;
+        if (width > 0 && height > 0) {
+          setContainerBox({ width, height });
+        }
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [isLoading]);
+
+  // Push live formData updates directly into the isolated widget.js preview iframe
+  useEffect(() => {
+    const win = previewIframeRef.current?.contentWindow;
+    if (win) {
+      win.postMessage({ type: "NOVA_PREVIEW_UPDATE_CONFIG", config: formData }, "*");
+    }
+  }, [formData]);
 
   useEffect(() => {
     const fallbackClasses = [
@@ -365,14 +416,20 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
       return res.json();
     },
     onSuccess: () => {
+      setSavedSnapshot(JSON.stringify(formData));
+      setSaveFeedback({ type: "success", message: "Settings saved and synced to your live widget." });
       queryClient.invalidateQueries({ queryKey: ["widget-settings", projectId] });
       toast({ title: "Widget settings saved successfully!" });
     },
-    onError: (err: any) => toast({
-      title: "Failed to save settings",
-      description: err?.message,
-      variant: "destructive"
-    }),
+    onError: (err: any) => {
+      const msg = err?.message || "Failed to save settings";
+      setSaveFeedback({ type: "error", message: msg });
+      toast({
+        title: "Failed to save settings",
+        description: msg,
+        variant: "destructive"
+      });
+    },
   });
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -433,29 +490,6 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
       themeMode: "custom",
       [colorKey]: hexValue,
     });
-  };
-
-  const handleSendPreviewMessage = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!previewInput.trim()) return;
-    const userText = previewInput.trim();
-    const nowTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    setPreviewMessages((prev) => [...prev, { role: "user", text: userText, time: nowTime }]);
-    setPreviewInput("");
-    setPreviewTyping(true);
-
-    setTimeout(() => {
-      setPreviewTyping(false);
-      const replyTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      setPreviewMessages((prev) => [
-        ...prev,
-        {
-          role: "bot",
-          text: `Simulated preview response from ${resolved.headerTitle || formData.botName || "AI Assistant"}: Your layout, colors, and message styles are applied live!`,
-          time: replyTime,
-        },
-      ]);
-    }, 550);
   };
 
   const applyVisualPreset = (preset: WidgetVisualPreset) => {
@@ -578,38 +612,79 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
   );
 
   const resolved = resolveWidgetAppearance(formData);
-  const calculatedPreviewCss = generateWidgetCss(formData);
-  const isBottomLeft = formData.position === "bottom-left";
-  const isFullScreenMode = formData.displayMode === "full-screen";
-  const isPanelMode = formData.displayMode === "panel";
-  const isMobileFull = previewMode === "mobile" && resolved.mobileBehavior === "fullscreen";
+
+  const previewScale = useMemo(() => {
+    const padW = Math.max(200, containerBox.width - 24);
+    const padH = Math.max(200, containerBox.height - 24);
+    return Math.min(padW / viewportDimensions.width, padH / viewportDimensions.height, 1);
+  }, [containerBox, viewportDimensions]);
+
+  // Build srcDoc once per projectId so iframe stays alive and receives instant postMessage updates
+  const previewSrcDoc = useMemo(() => {
+    const safeInitial = JSON.stringify(formData).replace(/</g, "\\u003c");
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+    .sim-nav {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 16px 32px; border-bottom: 1px solid rgba(255,255,255,0.08);
+      background: rgba(15, 23, 42, 0.9);
+    }
+    .sim-brand { font-weight: 700; font-size: 15px; color: #f8fafc; }
+    .sim-links { display: flex; gap: 20px; font-size: 13px; color: #94a3b8; }
+    .sim-hero { max-width: 960px; margin: 48px auto; padding: 0 24px; }
+    .sim-pill {
+      display: inline-block; font-size: 11px; padding: 4px 10px; border-radius: 999px;
+      background: rgba(139, 92, 246, 0.16); color: #c4b5fd; margin-bottom: 14px;
+    }
+    .sim-h1 { font-size: 32px; line-height: 1.2; font-weight: 700; margin-bottom: 12px; color: #f8fafc; }
+    .sim-p { font-size: 15px; line-height: 1.6; color: #94a3b8; max-width: 580px; margin-bottom: 28px; }
+    .sim-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
+    .sim-card {
+      background: rgba(30, 41, 59, 0.65); border: 1px solid rgba(255,255,255,0.07);
+      border-radius: 12px; padding: 18px;
+    }
+    .sim-card-title { font-size: 13px; font-weight: 600; color: #e2e8f0; margin-bottom: 6px; }
+    .sim-card-text { font-size: 12px; color: #94a3b8; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <header class="sim-nav">
+    <div class="sim-brand">Customer Website Preview</div>
+    <nav class="sim-links"><span>Products</span><span>Pricing</span><span>Support</span></nav>
+  </header>
+  <main class="sim-hero">
+    <span class="sim-pill">Simulated Host Page</span>
+    <h1 class="sim-h1">Your embedded chatbot renders live over this viewport.</h1>
+    <p class="sim-p">Resize or switch between Desktop, Tablet, and Mobile viewports above to verify responsive positioning, dimensions, and controls.</p>
+    <div class="sim-grid">
+      <div class="sim-card"><div class="sim-card-title">Responsive Breakpoints</div><div class="sim-card-text">True CSS media queries and Shadow DOM styles execute inside this isolated frame.</div></div>
+      <div class="sim-card"><div class="sim-card-title">Instant Live Sync</div><div class="sim-card-text">Every Studio control updates the widget immediately without requiring Save.</div></div>
+      <div class="sim-card"><div class="sim-card-title">Simulated AI Replies</div><div class="sim-card-text">Messages sent here return labeled preview responses without calling production AI.</div></div>
+    </div>
+  </main>
+  <script>
+    window.__NOVA_PREVIEW_MODE__ = true;
+    window.__novaWidgetConfigs = { "preview-token": ${safeInitial} };
+  </script>
+  <script src="/widget.js" data-widget-token="preview-token"></script>
+</body>
+</html>`;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
 
   if (isLoading) return <div className="flex justify-center p-8"><Loader2 className="animate-spin w-6 h-6 text-primary" /></div>;
-
-  const previewTitle = resolved.headerTitle || formData.botName || "AI Assistant";
-  const previewSubtitle = resolved.headerSubtitle || formData.onlineStatus || "Online";
-
-  const renderPreviewAvatar = () => {
-    if (!resolved.showAvatar) return null;
-    const initial = (formData.botName || "A").charAt(0).toUpperCase();
-    const avatarUrl = formData.botAvatar?.trim();
-    return (
-      <div className="avatar w-8 h-8 rounded-full bg-white/20 flex items-center justify-center font-bold text-xs overflow-hidden shrink-0">
-        {avatarUrl ? (
-          <img
-            src={avatarUrl}
-            alt={formData.botName || "Bot"}
-            className="w-full h-full object-cover"
-            onError={(e) => {
-              (e.currentTarget as HTMLImageElement).style.display = "none";
-            }}
-          />
-        ) : (
-          initial
-        )}
-      </div>
-    );
-  };
 
   return (
     <TooltipProvider>
@@ -617,14 +692,23 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
         {/* Left Column: Customization Controls */}
         <Card className="bg-card border-border flex flex-col justify-between shadow-sm">
           <CardHeader className="pb-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <CardTitle className="text-base font-semibold flex items-center gap-2">
                   <Sliders className="w-4 h-4 text-primary" />
                   Widget Studio
+                  {hasUnsavedChanges ? (
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                      Unsaved changes
+                    </span>
+                  ) : (
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                      Saved
+                    </span>
+                  )}
                 </CardTitle>
                 <CardDescription className="text-xs">
-                  Customize layout, theme, branding, messages, composer, and behavior for your embedded widget.
+                  Changes update the live preview immediately. Click Save to publish to your website.
                 </CardDescription>
               </div>
 
@@ -642,7 +726,7 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
           </CardHeader>
 
           <CardContent className="flex-1 flex flex-col justify-between pt-0">
-            <Tabs defaultValue="layout" className="w-full flex-1 flex flex-col justify-between">
+            <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full flex-1 flex flex-col justify-between">
               <TabsList className="mb-5 w-full grid grid-cols-3 sm:grid-cols-6 bg-muted/60 p-1 h-auto gap-1">
                 <TabsTrigger value="layout" className="text-[11px] gap-1 py-1.5 px-2">
                   <Layout className="w-3.5 h-3.5" />
@@ -1299,12 +1383,32 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 text-xs">
-                        <label className="flex items-center justify-between p-2 rounded border border-border/60 bg-background/40">
-                          <span>Show Microphone</span>
+                        <label className="flex items-center justify-between p-2.5 rounded border border-border/60 bg-background/40">
+                          <div>
+                            <span className="font-medium block">
+                              Show Microphone{" "}
+                              <span className={`text-[10px] ml-1 px-1.5 py-0.5 rounded ${resolved.showMicrophone ? "bg-emerald-500/15 text-emerald-400" : "bg-zinc-800 text-zinc-400"}`}>
+                                {resolved.showMicrophone ? "ON" : "OFF"}
+                              </span>
+                            </span>
+                            <span className="text-[10px] text-muted-foreground">
+                              {resolved.showMicrophone ? "Mic button visible in composer" : "Mic button hidden from composer"}
+                            </span>
+                          </div>
                           <Switch checked={resolved.showMicrophone} onCheckedChange={(c) => updateAppearance({ showMicrophone: c })} />
                         </label>
-                        <label className="flex items-center justify-between p-2 rounded border border-border/60 bg-background/40">
-                          <span>Enable Microphone</span>
+                        <label className="flex items-center justify-between p-2.5 rounded border border-border/60 bg-background/40">
+                          <div>
+                            <span className="font-medium block">
+                              Enable Microphone{" "}
+                              <span className={`text-[10px] ml-1 px-1.5 py-0.5 rounded ${resolved.microphoneEnabled ? "bg-emerald-500/15 text-emerald-400" : "bg-zinc-800 text-zinc-400"}`}>
+                                {resolved.microphoneEnabled ? "ON" : "OFF"}
+                              </span>
+                            </span>
+                            <span className="text-[10px] text-muted-foreground">
+                              {resolved.microphoneEnabled ? "Visitors can dictate voice input" : "Mic button shown as disabled"}
+                            </span>
+                          </div>
                           <Switch
                             checked={resolved.microphoneEnabled}
                             disabled={!resolved.showMicrophone}
@@ -1312,6 +1416,38 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
                           />
                         </label>
                       </div>
+
+                      {resolved.showMicrophone && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-border/60">
+                          <div className="space-y-1">
+                            <label className="text-[11px] font-medium text-foreground">Default Voice Language</label>
+                            <Select
+                              value={resolved.voiceLanguage}
+                              onValueChange={(val: any) => updateAppearance({ voiceLanguage: val })}
+                            >
+                              <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="auto">Auto (Browser Default)</SelectItem>
+                                <SelectItem value="en-IN">English (India) — en-IN</SelectItem>
+                                <SelectItem value="ta-IN">Tamil (India) — ta-IN</SelectItem>
+                              </SelectContent>
+                            </Select>
+                            <p className="text-[10px] text-muted-foreground">
+                              Browser speech support for Tamil (ta-IN) depends on the visitor&apos;s device/browser.
+                            </p>
+                          </div>
+                          <label className="flex items-center justify-between p-2.5 rounded border border-border/60 bg-background/40 text-xs self-start">
+                            <div>
+                              <span className="font-medium block">Visitor Language Switch</span>
+                              <span className="text-[10px] text-muted-foreground">Allow switching EN / தமிழ் in composer</span>
+                            </div>
+                            <Switch
+                              checked={resolved.allowVisitorVoiceLanguage}
+                              onCheckedChange={(c) => updateAppearance({ allowVisitorVoiceLanguage: c })}
+                            />
+                          </label>
+                        </div>
+                      )}
                     </div>
                   </TabsContent>
 
@@ -1563,14 +1699,27 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
                   </TabsContent>
                 </div>
 
-                <div className="pt-4 border-t border-border mt-auto">
+                <div className="pt-4 border-t border-border mt-auto space-y-2.5">
+                  {saveFeedback && (
+                    <div
+                      className={`text-xs px-3 py-2 rounded-md border flex items-center gap-2 ${
+                        saveFeedback.type === "success"
+                          ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
+                          : "bg-red-500/10 border-red-500/30 text-red-400"
+                      }`}
+                      role="status"
+                    >
+                      {saveFeedback.type === "success" ? <Check className="w-3.5 h-3.5 shrink-0" /> : <AlertCircle className="w-3.5 h-3.5 shrink-0" />}
+                      <span>{saveFeedback.message}</span>
+                    </div>
+                  )}
                   <Button
                     type="submit"
                     disabled={updateMutation.isPending || validationError === "This does not appear to be CSS"}
                     className="w-full gap-2 font-medium"
                   >
                     {updateMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-                    Save Widget Settings
+                    {hasUnsavedChanges ? "Save Unsaved Changes" : "Save Widget Settings"}
                   </Button>
                 </div>
               </form>
@@ -1578,7 +1727,7 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
           </CardContent>
         </Card>
 
-        {/* Right Column: Reactive Live Preview Pane */}
+        {/* Right Column: True Viewport Live Preview (Actual widget.js in isolated iframe) */}
         <Card className="bg-card border-border overflow-hidden flex flex-col sticky top-6 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 pb-3 px-5 pt-4">
             <div>
@@ -1590,228 +1739,106 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
                 </span>
               </CardTitle>
               <CardDescription className="text-xs">
-                Matches embedded widget layout, styles, and controls ({resolved.panelWidth}×{resolved.panelHeight}px)
+                Actual <code className="font-mono text-[11px]">widget.js</code> inside {viewportDimensions.label} viewport (panel {resolved.panelWidth}×{resolved.panelHeight}px)
               </CardDescription>
             </div>
 
             {/* Viewport Switcher */}
-            <div className="flex items-center gap-1 bg-zinc-900 border border-zinc-800 p-1 rounded-lg">
-              <Button
-                type="button"
-                size="sm"
-                variant={previewMode === "desktop" ? "secondary" : "ghost"}
-                className="h-7 px-2 text-xs gap-1"
-                onClick={() => setPreviewMode("desktop")}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex items-center gap-1 bg-zinc-900 border border-zinc-800 p-1 rounded-lg">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={previewMode === "desktop" ? "secondary" : "ghost"}
+                  className="h-7 px-2 text-xs gap-1"
+                  onClick={() => {
+                    setPreviewMode("desktop");
+                    setViewportDimensions({ width: 1440, height: 900, label: "1440 × 900" });
+                  }}
+                >
+                  <Monitor className="w-3.5 h-3.5" />
+                  Desktop
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={previewMode === "tablet" ? "secondary" : "ghost"}
+                  className="h-7 px-2 text-xs gap-1"
+                  onClick={() => {
+                    setPreviewMode("tablet");
+                    setViewportDimensions({ width: 768, height: 1024, label: "768 × 1024" });
+                  }}
+                >
+                  <Tablet className="w-3.5 h-3.5" />
+                  Tablet
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={previewMode === "mobile" ? "secondary" : "ghost"}
+                  className="h-7 px-2 text-xs gap-1"
+                  onClick={() => {
+                    setPreviewMode("mobile");
+                    setViewportDimensions({ width: 390, height: 844, label: "390 × 844" });
+                  }}
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  Mobile
+                </Button>
+              </div>
+
+              <Select
+                value={`${viewportDimensions.width}x${viewportDimensions.height}`}
+                onValueChange={(val) => {
+                  const [w, h] = val.split("x").map(Number);
+                  setViewportDimensions({ width: w, height: h, label: `${w} × ${h}` });
+                  if (w <= 480) setPreviewMode("mobile");
+                  else if (w <= 900) setPreviewMode("tablet");
+                  else setPreviewMode("desktop");
+                }}
               >
-                <Monitor className="w-3.5 h-3.5" />
-                Desktop
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={previewMode === "tablet" ? "secondary" : "ghost"}
-                className="h-7 px-2 text-xs gap-1"
-                onClick={() => setPreviewMode("tablet")}
-              >
-                <Tablet className="w-3.5 h-3.5" />
-                Tablet
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={previewMode === "mobile" ? "secondary" : "ghost"}
-                className="h-7 px-2 text-xs gap-1"
-                onClick={() => setPreviewMode("mobile")}
-              >
-                <Smartphone className="w-3.5 h-3.5" />
-                Mobile
-              </Button>
+                <SelectTrigger className="h-8 w-[124px] text-[11px] font-mono bg-zinc-900 border-zinc-800">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="1440x900">1440 × 900</SelectItem>
+                  <SelectItem value="1920x1080">1920 × 1080</SelectItem>
+                  <SelectItem value="1280x800">1280 × 800</SelectItem>
+                  <SelectItem value="1024x768">1024 × 768</SelectItem>
+                  <SelectItem value="768x1024">768 × 1024</SelectItem>
+                  <SelectItem value="412x915">412 × 915</SelectItem>
+                  <SelectItem value="390x844">390 × 844</SelectItem>
+                  <SelectItem value="360x800">360 × 800</SelectItem>
+                  <SelectItem value="320x640">320 × 640</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
           </div>
 
-          <CardContent className="flex-1 bg-zinc-900 p-4 relative flex items-center justify-center overflow-auto h-[620px] min-h-[500px]">
-            <style dangerouslySetInnerHTML={{ __html: scopeCSS(calculatedPreviewCss, ".preview-container") }} />
-
-            {/* Device Frame */}
+          <CardContent
+            ref={previewContainerRef}
+            className="flex-1 bg-zinc-900 p-3 relative flex items-center justify-center overflow-hidden h-[620px] min-h-[500px]"
+          >
             <div
-              className="preview-container bg-zinc-950 border border-zinc-800 transition-all duration-300 relative overflow-hidden flex flex-col rounded-xl shadow-2xl"
+              className="relative rounded-xl border border-zinc-700/80 shadow-2xl overflow-hidden bg-slate-950"
               style={{
-                width: previewMode === "mobile" ? "340px" : previewMode === "tablet" ? "480px" : "100%",
-                height: previewMode === "mobile" ? "100%" : previewMode === "tablet" ? "520px" : "100%",
-                maxHeight: "100%",
+                width: `${Math.round(viewportDimensions.width * previewScale)}px`,
+                height: `${Math.round(viewportDimensions.height * previewScale)}px`,
               }}
             >
-              {/* Simulated host website background */}
-              <div className="p-6 opacity-15 pointer-events-none select-none">
-                <div className="w-2/3 h-5 bg-zinc-700 rounded mb-4"></div>
-                <div className="w-full h-3 bg-zinc-700 rounded mb-2"></div>
-                <div className="w-5/6 h-3 bg-zinc-700 rounded mb-2"></div>
-                <div className="w-3/4 h-3 bg-zinc-700 rounded"></div>
-              </div>
-
-              {/* Widget Overlay Container */}
-              <div
-                className={`absolute inset-0 ${isFullScreenMode || isMobileFull ? "p-0" : "p-4"} flex flex-col justify-end ${isBottomLeft ? "items-start" : "items-end"} pointer-events-none`}
-              >
-                {previewOpen && (
-                  <div
-                    className="chat-panel open flex flex-col pointer-events-auto overflow-hidden transition-all duration-200"
-                    style={
-                      isFullScreenMode || isMobileFull
-                        ? { width: "100%", height: "100%", borderRadius: 0 }
-                        : isPanelMode
-                          ? {
-                              width: `min(100%, ${previewExpanded ? 460 : Math.min(resolved.panelWidth, 400)}px)`,
-                              height: "100%",
-                            }
-                          : {
-                              width: `min(100%, ${previewExpanded ? 460 : resolved.panelWidth}px)`,
-                              height: `min(calc(100% - 68px), ${previewExpanded ? 540 : resolved.panelHeight}px)`,
-                              marginBottom: "12px",
-                            }
-                    }
-                  >
-                    {resolved.showHeader ? (
-                      <div className="header p-3.5 flex items-center justify-between shrink-0">
-                        <div className="header-info flex items-center gap-2.5 min-w-0">
-                          {renderPreviewAvatar()}
-                          <div className="min-w-0">
-                            <h4 className="title font-semibold text-sm leading-none truncate">{previewTitle}</h4>
-                            {(resolved.showStatus || resolved.headerSubtitle) && (
-                              <span className="subtitle text-[11px] opacity-90 mt-1 flex items-center gap-1.5 truncate">
-                                {resolved.showStatus && <span className="status-dot w-1.5 h-1.5 rounded-full inline-block shrink-0" />}
-                                {previewSubtitle}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {resolved.allowExpand && !isFullScreenMode && !isMobileFull && (
-                            <button
-                              type="button"
-                              className="expand-btn p-1 opacity-80 hover:opacity-100 rounded"
-                              onClick={() => setPreviewExpanded((v) => !v)}
-                              aria-label={previewExpanded ? "Minimize preview" : "Expand preview"}
-                            >
-                              {previewExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="close-btn p-1 opacity-80 hover:opacity-100 rounded"
-                            onClick={() => setPreviewOpen(false)}
-                            aria-label="Close preview"
-                          >
-                            <X className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="flex justify-end p-2 shrink-0">
-                        <button
-                          type="button"
-                          className="close-btn p-1 rounded-full bg-black/30 text-white"
-                          onClick={() => setPreviewOpen(false)}
-                          aria-label="Close preview"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    )}
-
-                    <div className="messages flex-1 p-3.5 overflow-y-auto flex flex-col">
-                      <div className="message bot max-w-[85%]">
-                        <div>{formData.welcomeMessage || "Hello 👋 How can I help you today?"}</div>
-                        {resolved.showTimestamps && <span className="block text-[10px] opacity-60 mt-1">Just now</span>}
-                      </div>
-
-                      {previewMessages.map((msg, idx) => (
-                        <div key={idx} className={`message ${msg.role} max-w-[85%]`}>
-                          {msg.role === "bot" && (
-                            <div className="text-[9px] uppercase tracking-wider opacity-60 mb-1 font-semibold">
-                              Preview AI Response
-                            </div>
-                          )}
-                          <div>{msg.text}</div>
-                          {resolved.showTimestamps && <span className="block text-[10px] opacity-60 mt-1">{msg.time}</span>}
-                          {msg.role === "bot" && resolved.showFeedback && (
-                            <div className="feedback-actions flex gap-1.5 pt-1.5 border-t border-white/10 mt-2">
-                              <button type="button" className="fb-btn text-xs opacity-70 hover:opacity-100" aria-label="Like">👍</button>
-                              <button type="button" className="fb-btn text-xs opacity-70 hover:opacity-100" aria-label="Dislike">👎</button>
-                              <button type="button" className="fb-btn text-xs opacity-70 hover:opacity-100" aria-label="Suggestion">💡</button>
-                            </div>
-                          )}
-                        </div>
-                      ))}
-
-                      {previewTyping && resolved.showTypingIndicator && (
-                        <div className="message bot self-start flex items-center gap-1 py-2.5 px-3.5">
-                          <span className="w-1.5 h-1.5 rounded-full bg-current opacity-60 animate-bounce" />
-                          <span className="w-1.5 h-1.5 rounded-full bg-current opacity-60 animate-bounce [animation-delay:120ms]" />
-                          <span className="w-1.5 h-1.5 rounded-full bg-current opacity-60 animate-bounce [animation-delay:240ms]" />
-                        </div>
-                      )}
-                    </div>
-
-                    <form onSubmit={handleSendPreviewMessage} className="input-area p-3 shrink-0">
-                      <div className="input-wrapper flex items-center px-3.5 py-1 gap-1.5">
-                        <input
-                          type="text"
-                          className="flex-1 bg-transparent border-none focus:outline-none min-w-0 py-1.5"
-                          placeholder={formData.inputPlaceholder || "Ask a question..."}
-                          value={previewInput}
-                          onChange={(e) => setPreviewInput(e.target.value)}
-                          aria-label="Preview chat input"
-                        />
-                        {resolved.showMicrophone && (
-                          <button
-                            type="button"
-                            disabled={!resolved.microphoneEnabled}
-                            className="mic-btn p-1 rounded-full disabled:opacity-40"
-                            title={resolved.microphoneEnabled ? "Voice input (simulated)" : "Microphone disabled"}
-                            aria-label="Voice input"
-                          >
-                            <Mic className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        <button type="submit" className="send-btn w-8 h-8 flex items-center justify-center shrink-0" aria-label="Send message">
-                          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-                        </button>
-                      </div>
-                      {resolved.showPoweredBy && (
-                        <div className="text-center text-[10px] opacity-60 mt-1.5">Powered by NOVA AI</div>
-                      )}
-                    </form>
-                  </div>
-                )}
-
-                {(!previewOpen || formData.displayMode === "floating") && (
-                  <div className={`flex items-center gap-2.5 pointer-events-auto ${isBottomLeft ? "flex-row-reverse" : "flex-row"}`}>
-                    {!previewOpen && resolved.launcherTooltip && (
-                      <button
-                        type="button"
-                        onClick={() => setPreviewOpen(true)}
-                        className="px-3 py-1.5 rounded-full text-xs font-medium shadow-lg border"
-                        style={{
-                          backgroundColor: resolved.widgetBg,
-                          color: resolved.aiMsgText,
-                          borderColor: resolved.borderColor,
-                        }}
-                      >
-                        {resolved.launcherTooltip}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setPreviewOpen((v) => !v)}
-                      className="floating-button shadow-lg flex items-center justify-center cursor-pointer shrink-0"
-                      aria-label={previewOpen ? "Minimize widget preview" : "Open widget preview"}
-                    >
-                      <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m3 21 1.9-5.7a8.5 8.5 0 1 1 3.8 3.8z"/></svg>
-                    </button>
-                  </div>
-                )}
-              </div>
+              <iframe
+                ref={previewIframeRef}
+                title="Widget Live Preview"
+                srcDoc={previewSrcDoc}
+                sandbox="allow-scripts allow-same-origin allow-forms"
+                className="border-0 block"
+                style={{
+                  width: `${viewportDimensions.width}px`,
+                  height: `${viewportDimensions.height}px`,
+                  transform: `scale(${previewScale})`,
+                  transformOrigin: "top left",
+                }}
+              />
             </div>
           </CardContent>
         </Card>

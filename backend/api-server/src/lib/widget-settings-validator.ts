@@ -80,6 +80,8 @@ export const widgetAppearanceSchema = z
     sendButtonStyle: z.enum(["circle", "rounded", "square"]).optional(),
     showMicrophone: optionalBoolean,
     microphoneEnabled: optionalBoolean,
+    voiceLanguage: z.enum(["auto", "en-IN", "ta-IN"]).optional(),
+    allowVisitorVoiceLanguage: optionalBoolean,
 
     // Behavior
     launcherTooltip: z.string().trim().max(80).optional(),

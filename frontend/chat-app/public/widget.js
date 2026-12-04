@@ -81,10 +81,13 @@
 
   const storageKeyOpen = `aria_widget_open_${widgetToken}`;
   const storageKeyHistory = `aria_widget_history_${widgetToken}`;
+  const storageKeyVoiceLang = `aria_widget_voice_lang_${widgetToken}`;
 
   let config = null;
   let contextEngine = null;
-  let isOpen = sessionStorage.getItem(storageKeyOpen) === 'true';
+  let isOpen = window.__NOVA_PREVIEW_MODE__ === true
+    ? sessionStorage.getItem(storageKeyOpen) !== 'false'
+    : sessionStorage.getItem(storageKeyOpen) === 'true';
   let isExpanded = false;
   let autoOpenTimer = null;
   let isMobile = window.innerWidth <= 768;
@@ -434,6 +437,19 @@
       config = window.__novaWidgetConfigs[widgetToken];
       render();
     }
+    if (window.__NOVA_PREVIEW_MODE__ === true) {
+      if (!window.__novaPreviewMsgListenerAttached) {
+        window.__novaPreviewMsgListenerAttached = true;
+        window.addEventListener('message', (event) => {
+          if (event && event.data && event.data.type === 'NOVA_PREVIEW_UPDATE_CONFIG' && event.data.config) {
+            config = event.data.config;
+            window.__novaWidgetConfigs[widgetToken] = config;
+            render();
+          }
+        });
+      }
+      return;
+    }
     try {
       const res = await fetch(`${apiBaseUrl}/api/widget/${widgetToken}/config`);
       if (!res.ok) throw new Error("Failed to load config (HTTP " + res.status + ")");
@@ -549,6 +565,8 @@
       sendButtonStyle: app.sendButtonStyle || "circle",
       showMicrophone: Boolean(app.showMicrophone),
       microphoneEnabled: app.microphoneEnabled !== false,
+      voiceLanguage: app.voiceLanguage || "auto",
+      allowVisitorVoiceLanguage: app.allowVisitorVoiceLanguage !== false,
       launcherTooltip: app.launcherTooltip || "",
       autoOpen: app.autoOpen || "never",
       autoOpenDelaySeconds: typeof app.autoOpenDelaySeconds === "number" ? app.autoOpenDelaySeconds : 5,
@@ -792,7 +810,7 @@
 
       ${r.respectReducedMotion ? `
       @media (prefers-reduced-motion: reduce) {
-        .chat-panel, .floating-button, .typing-dot, .send-btn, .fb-btn, .mic-btn, .message, .status-dot {
+        .chat-panel, .floating-button, .typing-dot, .send-btn, .fb-btn, .mic-btn, .message, .status-dot, .voice-dot, .voice-bar {
           transition: none !important;
           animation: none !important;
         }
@@ -975,9 +993,28 @@
       }
       .voice-status-bar.visible { display: flex; }
       .voice-status-bar.error { border-color: rgba(239, 68, 68, 0.45); color: #f87171; }
-      .voice-status-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
+      .voice-status-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
       .voice-dot { width: 7px; height: 7px; border-radius: 50%; background: #ef4444; flex-shrink: 0; animation: micPulse 1.2s infinite; }
+      .voice-bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 12px; flex-shrink: 0; }
+      .voice-bar { width: 2px; background: #ef4444; border-radius: 2px; height: 4px; animation: voiceWave 0.7s ease-in-out infinite alternate; }
+      .voice-bar:nth-child(2) { animation-delay: 0.15s; height: 10px; }
+      .voice-bar:nth-child(3) { animation-delay: 0.3s; height: 7px; }
+      @keyframes voiceWave {
+        from { height: 3px; opacity: 0.6; }
+        to { height: 12px; opacity: 1; }
+      }
       .voice-status-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+      .voice-lang-select {
+        background: rgba(255,255,255,0.08);
+        color: inherit;
+        border: 1px solid var(--border-color);
+        border-radius: 6px;
+        padding: 2px 5px;
+        font-size: 10px;
+        font-weight: 500;
+        cursor: pointer;
+        outline: none;
+      }
       .voice-action-btn {
         background: rgba(255,255,255,0.08);
         color: inherit;
@@ -1414,15 +1451,26 @@
         <svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
       </button>
     ` : '';
+    const savedLang = sessionStorage.getItem(storageKeyVoiceLang);
+    const activeVoiceLang = savedLang || r.voiceLanguage || 'auto';
+    const langSelectorHtml = (r.showMicrophone && r.allowVisitorVoiceLanguage) ? `
+      <select class="voice-lang-select" id="voice-lang-select" aria-label="Voice input language" title="Voice input language">
+        <option value="auto" ${activeVoiceLang === 'auto' ? 'selected' : ''}>Auto</option>
+        <option value="en-IN" ${activeVoiceLang === 'en-IN' ? 'selected' : ''}>EN (IN)</option>
+        <option value="ta-IN" ${activeVoiceLang === 'ta-IN' ? 'selected' : ''}>தமிழ் (TA)</option>
+      </select>
+    ` : '';
     return `
       <div class="voice-status-bar" id="voice-status-bar" role="status" aria-live="polite">
         <div class="voice-status-left">
           <span class="voice-dot" id="voice-dot"></span>
+          <span class="voice-bars" id="voice-bars" aria-hidden="true"><span class="voice-bar"></span><span class="voice-bar"></span><span class="voice-bar"></span></span>
           <span id="voice-status-text">Listening… Speak now</span>
         </div>
         <div class="voice-status-actions">
-          <button type="button" class="voice-action-btn" id="voice-stop-btn">Stop</button>
-          <button type="button" class="voice-action-btn" id="voice-cancel-btn">Cancel</button>
+          ${langSelectorHtml}
+          <button type="button" class="voice-action-btn" id="voice-stop-btn" aria-label="Stop voice recording">Stop</button>
+          <button type="button" class="voice-action-btn" id="voice-cancel-btn" aria-label="Cancel voice recording">Cancel</button>
         </div>
       </div>
       <form id="chat-form" class="input-wrapper">
@@ -1763,44 +1811,91 @@
       const voiceStatusBar = shadow.querySelector('#voice-status-bar');
       const voiceStatusText = shadow.querySelector('#voice-status-text');
       const voiceDot = shadow.querySelector('#voice-dot');
+      const voiceBars = shadow.querySelector('#voice-bars');
       const voiceStopBtn = shadow.querySelector('#voice-stop-btn');
       const voiceCancelBtn = shadow.querySelector('#voice-cancel-btn');
+      const voiceLangSelect = shadow.querySelector('#voice-lang-select');
+
+      const INITIAL_SPEECH_TIMEOUT_MS = 9000;
+      const SILENCE_TIMEOUT_MS = 4000;
+      const MAX_RESTARTS = 3;
 
       let activeRecognition = null;
       let isListening = false;
       let isCancelling = false;
+      let isStopping = false;
+      let hasSpoken = false;
+      let listenStartedAt = 0;
+      let restartCount = 0;
       let preRecordingValue = '';
       let finalizedTranscript = '';
       let errorHideTimer = null;
+      let initialSpeechTimer = null;
+      let silenceTimer = null;
+      let restartTimer = null;
 
-      const clearErrorTimer = () => {
-        if (errorHideTimer) {
-          clearTimeout(errorHideTimer);
-          errorHideTimer = null;
-        }
+      const getSelectedVoiceLang = () => {
+        const stored = sessionStorage.getItem(storageKeyVoiceLang);
+        const raw = (voiceLangSelect && voiceLangSelect.value) || stored || r.voiceLanguage || 'auto';
+        if (raw === 'ta-IN' || raw === 'en-IN') return raw;
+        return document.documentElement.lang || navigator.language || 'en-US';
+      };
+
+      const getRawVoiceChoice = () => {
+        const stored = sessionStorage.getItem(storageKeyVoiceLang);
+        return (voiceLangSelect && voiceLangSelect.value) || stored || r.voiceLanguage || 'auto';
+      };
+
+      if (voiceLangSelect) {
+        voiceLangSelect.addEventListener('change', () => {
+          sessionStorage.setItem(storageKeyVoiceLang, voiceLangSelect.value);
+          if (isListening) {
+            // Restart cleanly with newly selected language while keeping any captured text
+            preRecordingValue = input.value || '';
+            finalizedTranscript = '';
+            restartCount = 0;
+            try { if (activeRecognition) activeRecognition.stop(); } catch (_) {}
+          }
+        });
+      }
+
+      const clearAllVoiceTimers = () => {
+        if (errorHideTimer) { clearTimeout(errorHideTimer); errorHideTimer = null; }
+        if (initialSpeechTimer) { clearTimeout(initialSpeechTimer); initialSpeechTimer = null; }
+        if (silenceTimer) { clearTimeout(silenceTimer); silenceTimer = null; }
+        if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
       };
 
       const showVoiceStatus = (message, isError) => {
         if (!voiceStatusBar || !voiceStatusText) return;
-        clearErrorTimer();
+        if (errorHideTimer) { clearTimeout(errorHideTimer); errorHideTimer = null; }
         voiceStatusText.textContent = message;
         voiceStatusBar.classList.add('visible');
         voiceStatusBar.classList.toggle('error', Boolean(isError));
         if (voiceDot) voiceDot.style.display = isError ? 'none' : 'inline-block';
+        if (voiceBars) voiceBars.style.display = isError ? 'none' : 'inline-flex';
         if (voiceStopBtn) voiceStopBtn.style.display = isError ? 'none' : 'inline-block';
         if (voiceCancelBtn) voiceCancelBtn.textContent = isError ? 'Dismiss' : 'Cancel';
         if (isError) {
           errorHideTimer = setTimeout(() => {
             voiceStatusBar.classList.remove('visible', 'error');
-          }, 4500);
+          }, 5000);
         }
       };
 
       const hideVoiceStatus = () => {
-        clearErrorTimer();
+        if (errorHideTimer) { clearTimeout(errorHideTimer); errorHideTimer = null; }
         if (voiceStatusBar) {
           voiceStatusBar.classList.remove('visible', 'error');
         }
+      };
+
+      const finalizeListeningUi = () => {
+        clearAllVoiceTimers();
+        isListening = false;
+        activeRecognition = null;
+        micBtn.classList.remove('listening');
+        micBtn.setAttribute('aria-pressed', 'false');
       };
 
       const stopRecognition = (cancel) => {
@@ -1809,6 +1904,8 @@
           return;
         }
         isCancelling = Boolean(cancel);
+        isStopping = !isCancelling;
+        clearAllVoiceTimers();
         if (isCancelling) {
           input.value = preRecordingValue;
         }
@@ -1821,10 +1918,7 @@
             }
           }
         } catch (_) {}
-        isListening = false;
-        activeRecognition = null;
-        micBtn.classList.remove('listening');
-        micBtn.setAttribute('aria-pressed', 'false');
+        finalizeListeningUi();
         hideVoiceStatus();
         input.focus();
       };
@@ -1841,6 +1935,144 @@
           if (isListening) stopRecognition(true);
         });
       }
+
+      const startRecognitionInstance = (SpeechRecognition) => {
+        const recognition = new SpeechRecognition();
+        activeRecognition = recognition;
+        const resolvedLang = getSelectedVoiceLang();
+        const rawChoice = getRawVoiceChoice();
+
+        recognition.lang = resolvedLang;
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recognition.maxAlternatives = 1;
+
+        const armInitialSpeechTimer = () => {
+          if (initialSpeechTimer) clearTimeout(initialSpeechTimer);
+          const elapsed = Date.now() - listenStartedAt;
+          const remaining = Math.max(500, INITIAL_SPEECH_TIMEOUT_MS - elapsed);
+          initialSpeechTimer = setTimeout(() => {
+            if (isListening && !hasSpoken && !isCancelling && !isStopping) {
+              isStopping = true;
+              try { recognition.stop(); } catch (_) {}
+              finalizeListeningUi();
+              showVoiceStatus("No speech detected. Click the microphone to try again.", true);
+            }
+          }, remaining);
+        };
+
+        const armSilenceTimer = () => {
+          if (silenceTimer) clearTimeout(silenceTimer);
+          silenceTimer = setTimeout(() => {
+            if (isListening && hasSpoken && !isCancelling && !isStopping) {
+              stopRecognition(false);
+            }
+          }, SILENCE_TIMEOUT_MS);
+        };
+
+        if (!hasSpoken) {
+          armInitialSpeechTimer();
+        } else {
+          armSilenceTimer();
+        }
+
+        recognition.onresult = (event) => {
+          if (isCancelling) return;
+          hasSpoken = true;
+          if (initialSpeechTimer) { clearTimeout(initialSpeechTimer); initialSpeechTimer = null; }
+          armSilenceTimer();
+
+          let interim = '';
+          let finalPart = '';
+          for (let i = event.resultIndex || 0; i < (event.results?.length || 0); i++) {
+            const resItem = event.results[i];
+            const text = resItem?.[0]?.transcript || '';
+            if (resItem?.isFinal) {
+              finalPart += (finalPart ? ' ' : '') + text.trim();
+            } else {
+              interim += (interim ? ' ' : '') + text.trim();
+            }
+          }
+          if (finalPart) {
+            finalizedTranscript = (finalizedTranscript ? finalizedTranscript + ' ' : '') + finalPart;
+          }
+          const combined = [preRecordingValue.trim(), finalizedTranscript, interim].filter(Boolean).join(' ');
+          input.value = combined;
+          if (interim) {
+            showVoiceStatus("Transcribing…", false);
+          } else {
+            showVoiceStatus(rawChoice === 'ta-IN' ? "Listening (தமிழ்)…" : "Listening… Speak now", false);
+          }
+        };
+
+        recognition.onerror = (event) => {
+          const errCode = event?.error || 'unknown';
+          if (isCancelling || errCode === 'aborted') {
+            finalizeListeningUi();
+            hideVoiceStatus();
+            return;
+          }
+          // If no-speech fired early within the 9s initial window, allow bounded restart
+          if (errCode === 'no-speech' && !hasSpoken && (Date.now() - listenStartedAt) < INITIAL_SPEECH_TIMEOUT_MS && restartCount < MAX_RESTARTS) {
+            return;
+          }
+          finalizeListeningUi();
+
+          if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
+            showVoiceStatus("Microphone permission denied. Please allow access in browser settings.", true);
+          } else if (errCode === 'language-not-supported') {
+            if (rawChoice === 'ta-IN') {
+              showVoiceStatus("Tamil (ta-IN) speech recognition is not supported on this browser/device.", true);
+            } else {
+              showVoiceStatus(`Selected voice language (${resolvedLang}) is not supported on this browser.`, true);
+            }
+          } else if (errCode === 'no-speech') {
+            showVoiceStatus("No speech detected. Click the microphone to try again.", true);
+          } else if (errCode === 'audio-capture') {
+            showVoiceStatus("No microphone found on this device.", true);
+          } else if (errCode === 'network') {
+            showVoiceStatus("Network error during speech recognition. Check your connection.", true);
+          } else {
+            showVoiceStatus("Could not recognize speech. Please try again or type your message.", true);
+          }
+        };
+
+        recognition.onend = () => {
+          if (isCancelling || isStopping) {
+            finalizeListeningUi();
+            if (!voiceStatusBar?.classList.contains('error')) {
+              hideVoiceStatus();
+            }
+            input.focus();
+            return;
+          }
+
+          // Bounded restart if browser ended unexpectedly before timeout
+          const withinInitialWindow = !hasSpoken && (Date.now() - listenStartedAt) < INITIAL_SPEECH_TIMEOUT_MS;
+          const withinActiveSession = hasSpoken && isListening;
+          if ((withinInitialWindow || withinActiveSession) && restartCount < MAX_RESTARTS) {
+            restartCount += 1;
+            restartTimer = setTimeout(() => {
+              if (!isListening || isCancelling || isStopping) return;
+              try {
+                startRecognitionInstance(SpeechRecognition);
+              } catch (_) {
+                finalizeListeningUi();
+                hideVoiceStatus();
+              }
+            }, 150);
+            return;
+          }
+
+          finalizeListeningUi();
+          if (!voiceStatusBar?.classList.contains('error')) {
+            hideVoiceStatus();
+          }
+          input.focus();
+        };
+
+        recognition.start();
+      };
 
       micBtn.addEventListener('click', async () => {
         if (isListening) {
@@ -1866,82 +2098,23 @@
         }
 
         try {
-          const recognition = new SpeechRecognition();
-          activeRecognition = recognition;
           isListening = true;
           isCancelling = false;
+          isStopping = false;
+          hasSpoken = false;
+          listenStartedAt = Date.now();
+          restartCount = 0;
           preRecordingValue = input.value || '';
           finalizedTranscript = '';
 
-          recognition.lang = document.documentElement.lang || navigator.language || 'en-US';
-          recognition.interimResults = true;
-          recognition.maxAlternatives = 1;
-
+          const rawChoice = getRawVoiceChoice();
           micBtn.classList.add('listening');
           micBtn.setAttribute('aria-pressed', 'true');
-          showVoiceStatus("Listening… Speak now", false);
+          showVoiceStatus(rawChoice === 'ta-IN' ? "Listening (தமிழ்)…" : "Listening… Speak now", false);
 
-          recognition.onresult = (event) => {
-            if (isCancelling) return;
-            let interim = '';
-            let finalPart = '';
-            for (let i = event.resultIndex || 0; i < (event.results?.length || 0); i++) {
-              const resItem = event.results[i];
-              const text = resItem?.[0]?.transcript || '';
-              if (resItem?.isFinal) {
-                finalPart += (finalPart ? ' ' : '') + text.trim();
-              } else {
-                interim += (interim ? ' ' : '') + text.trim();
-              }
-            }
-            if (finalPart) {
-              finalizedTranscript = (finalizedTranscript ? finalizedTranscript + ' ' : '') + finalPart;
-            }
-            const combined = [preRecordingValue.trim(), finalizedTranscript, interim].filter(Boolean).join(' ');
-            input.value = combined;
-          };
-
-          recognition.onerror = (event) => {
-            const errCode = event?.error || 'unknown';
-            isListening = false;
-            activeRecognition = null;
-            micBtn.classList.remove('listening');
-            micBtn.setAttribute('aria-pressed', 'false');
-
-            if (isCancelling || errCode === 'aborted') {
-              hideVoiceStatus();
-              return;
-            }
-            if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
-              showVoiceStatus("Microphone permission denied. Please allow access to use voice input.", true);
-            } else if (errCode === 'no-speech') {
-              showVoiceStatus("No speech detected. Please try again.", true);
-            } else if (errCode === 'audio-capture') {
-              showVoiceStatus("No microphone found on this device.", true);
-            } else if (errCode === 'network') {
-              showVoiceStatus("Network error during speech recognition. Check your connection.", true);
-            } else {
-              showVoiceStatus("Could not recognize speech. Please try again or type your message.", true);
-            }
-          };
-
-          recognition.onend = () => {
-            isListening = false;
-            activeRecognition = null;
-            micBtn.classList.remove('listening');
-            micBtn.setAttribute('aria-pressed', 'false');
-            if (!voiceStatusBar?.classList.contains('error')) {
-              hideVoiceStatus();
-            }
-            input.focus();
-          };
-
-          recognition.start();
+          startRecognitionInstance(SpeechRecognition);
         } catch (_) {
-          isListening = false;
-          activeRecognition = null;
-          micBtn.classList.remove('listening');
-          micBtn.setAttribute('aria-pressed', 'false');
+          finalizeListeningUi();
           showVoiceStatus("Unable to start voice recognition.", true);
         }
       });
@@ -2014,6 +2187,19 @@
         };
 
         try {
+          if (window.__NOVA_PREVIEW_MODE__ === true) {
+            await new Promise((resolve) => setTimeout(resolve, 420));
+            typingIndicator.classList.remove('visible');
+            const previewReply = `[Simulated Preview] Thanks for testing ${r.headerTitle || config.botName || "AI Assistant"}! Your live layout, theme, and composer settings are active.`;
+            const targetDiv = ensureBotMsgDiv();
+            targetDiv.innerHTML = `<div style="font-size:10px;opacity:0.65;text-transform:uppercase;letter-spacing:0.04em;margin-bottom:4px;font-weight:600;">Simulated Preview Response</div>` + formatMessageText(previewReply, true);
+            appendTimestamp(targetDiv, Date.now());
+            chatHistory.push({ role: 'assistant', content: previewReply, timestamp: Date.now() });
+            saveHistory(chatHistory);
+            scrollToBottom();
+            return;
+          }
+
           let websiteContext = null;
           if (contextEngine) {
             try {

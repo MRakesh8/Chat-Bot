@@ -8,6 +8,7 @@ export type WidgetMessageSpacing = "compact" | "comfortable" | "spacious";
 export type WidgetMessageAlignment = "standard" | "left";
 export type WidgetInputRadius = "pill" | "rounded" | "square";
 export type WidgetSendButtonStyle = "circle" | "rounded" | "square";
+export type WidgetVoiceLanguage = "auto" | "en-IN" | "ta-IN";
 export type WidgetAutoOpen = "never" | "immediately" | "delay";
 export type WidgetAnimationStyle = "slide" | "fade" | "scale" | "none";
 export type WidgetPanelSizePreset = "compact" | "standard" | "large" | "custom";
@@ -79,6 +80,8 @@ export interface WidgetAppearance {
   sendButtonStyle?: WidgetSendButtonStyle;
   showMicrophone?: boolean;
   microphoneEnabled?: boolean;
+  voiceLanguage?: WidgetVoiceLanguage;
+  allowVisitorVoiceLanguage?: boolean;
 
   // Behavior
   launcherTooltip?: string;
@@ -196,6 +199,8 @@ export const DEFAULT_WIDGET_APPEARANCE: Required<
     | "sendButtonStyle"
     | "showMicrophone"
     | "microphoneEnabled"
+    | "voiceLanguage"
+    | "allowVisitorVoiceLanguage"
     | "launcherTooltip"
     | "autoOpen"
     | "autoOpenDelaySeconds"
@@ -243,6 +248,8 @@ export const DEFAULT_WIDGET_APPEARANCE: Required<
   sendButtonStyle: "circle",
   showMicrophone: false,
   microphoneEnabled: true,
+  voiceLanguage: "auto",
+  allowVisitorVoiceLanguage: true,
   launcherTooltip: "",
   autoOpen: "never",
   autoOpenDelaySeconds: 5,
