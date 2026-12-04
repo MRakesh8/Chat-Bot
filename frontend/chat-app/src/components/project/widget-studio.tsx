@@ -10,14 +10,28 @@ import { useToast } from "@/hooks/use-toast";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { 
-  Loader2, Save, Info, Copy, Check, Sparkles, Undo, Download, Upload, Search, 
-  Monitor, Tablet, Smartphone, X, Play, AlertCircle, RotateCcw, Palette, Type, Sliders, Code, Eye
+import {
+  Loader2, Save, Info, Copy, Check, Sparkles, Download, Upload, Search,
+  Monitor, Tablet, Smartphone, X, Play, AlertCircle, RotateCcw, Palette,
+  Sliders, Code, Eye, Layout, UserCheck, MessageSquare, Zap, Maximize2, Minimize2, Mic
 } from "lucide-react";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from "@/components/ui/tooltip";
 
 import { validateCSS, scopeCSS } from "@/lib/css-validator";
+import {
+  DEFAULT_WIDGET_APPEARANCE,
+  PANEL_SIZE_PRESETS,
+  WIDGET_VISUAL_PRESETS,
+  generateWidgetCss,
+  resolveWidgetAppearance,
+  type WidgetAppearance,
+  type WidgetPanelSizePreset,
+  type WidgetSettingsData,
+  type WidgetVisualPreset,
+} from "@/lib/widget-config";
+
+export { generateWidgetCss };
 
 // Selector metadata mapping for helper sheet
 function getSelectorMetadata(name: string) {
@@ -41,7 +55,7 @@ function getSelectorMetadata(name: string) {
       result: "Changes header background color."
     },
     ".avatar": {
-      description: "Controls the circular avatar display containing the first letter of the bot name.",
+      description: "Controls the circular avatar display containing the bot logo or initial.",
       properties: ["width", "height", "background", "border-radius", "font-weight"],
       example: ".avatar {\n  background: #ffffff !important;\n  color: #4f46e5 !important;\n}",
       result: "Styles bot avatar badge."
@@ -110,7 +124,7 @@ function getSelectorMetadata(name: string) {
   };
 }
 
-// Built-in CSS Themes
+// Built-in CSS Themes (preserved for Custom CSS Assistant)
 const CSS_THEMES = [
   {
     name: "Modern Indigo",
@@ -199,7 +213,7 @@ const CUSTOM_COLOR_FIELDS = [
   { key: "widgetBg", label: "Widget Background", default: "#18181b" },
   { key: "headerBg", label: "Header Background", default: "#8B5CF6" },
   { key: "headerText", label: "Header Text", default: "#ffffff" },
-  { key: "aiMsgBg", label: "AI Message Background", default: "#18181b" },
+  { key: "aiMsgBg", label: "AI Message Background", default: "#27272a" },
   { key: "aiMsgText", label: "AI Message Text", default: "#f4f4f5" },
   { key: "userMsgBg", label: "User Message Background", default: "#8B5CF6" },
   { key: "userMsgText", label: "User Message Text", default: "#ffffff" },
@@ -213,91 +227,6 @@ const CUSTOM_COLOR_FIELDS = [
   { key: "borderColor", label: "Border Color", default: "#27272a" },
   { key: "statusColor", label: "Online/Status Indicator", default: "#10b981" }
 ];
-
-// Single Source of Truth for Live Preview & Widget CSS
-export function generateWidgetCss(data: any): string {
-  const themeColor = data.themeColor || "#8B5CF6";
-  const app = data.appearance || {};
-  const isCustom = app.themeMode === "custom";
-
-  const widgetBg = (isCustom && app.widgetBg) ? app.widgetBg : "#18181b";
-  const headerBg = (isCustom && app.headerBg) ? app.headerBg : themeColor;
-  const headerText = (isCustom && app.headerText) ? app.headerText : "#ffffff";
-  const aiMsgBg = (isCustom && app.aiMsgBg) ? app.aiMsgBg : "#18181b";
-  const aiMsgText = (isCustom && app.aiMsgText) ? app.aiMsgText : "#f4f4f5";
-  const userMsgBg = (isCustom && app.userMsgBg) ? app.userMsgBg : themeColor;
-  const userMsgText = (isCustom && app.userMsgText) ? app.userMsgText : "#ffffff";
-  const inputBg = (isCustom && app.inputBg) ? app.inputBg : "#09090b";
-  const inputText = (isCustom && app.inputText) ? app.inputText : "#f4f4f5";
-  const placeholderText = (isCustom && app.placeholderText) ? app.placeholderText : "#a1a1aa";
-  const sendBtnBg = (isCustom && app.sendBtnBg) ? app.sendBtnBg : themeColor;
-  const sendBtnIcon = (isCustom && app.sendBtnIcon) ? app.sendBtnIcon : "#ffffff";
-  const launcherBg = (isCustom && app.launcherBg) ? app.launcherBg : themeColor;
-  const launcherIcon = (isCustom && app.launcherIcon) ? app.launcherIcon : "#ffffff";
-  const borderColor = (isCustom && app.borderColor) ? app.borderColor : "#27272a";
-  const statusColor = (isCustom && app.statusColor) ? app.statusColor : "#10b981";
-
-  const userCustomCss = data.customCss || "";
-
-  return `
-    .chat-panel {
-      background-color: ${widgetBg} !important;
-      border-color: ${borderColor} !important;
-    }
-    .header {
-      background-color: ${headerBg} !important;
-      color: ${headerText} !important;
-    }
-    .avatar {
-      color: ${headerText} !important;
-    }
-    .title, .subtitle {
-      color: ${headerText} !important;
-    }
-    .status-dot {
-      background-color: ${statusColor} !important;
-    }
-    .close-btn {
-      color: ${headerText} !important;
-    }
-    .messages {
-      background-color: ${widgetBg} !important;
-    }
-    .message.bot {
-      background-color: ${aiMsgBg} !important;
-      color: ${aiMsgText} !important;
-      border-color: ${borderColor} !important;
-    }
-    .message.user {
-      background-color: ${userMsgBg} !important;
-      color: ${userMsgText} !important;
-    }
-    .input-area {
-      background-color: ${widgetBg} !important;
-      border-top-color: ${borderColor} !important;
-    }
-    .input-wrapper {
-      background-color: ${inputBg} !important;
-      border-color: ${borderColor} !important;
-    }
-    .input-wrapper input {
-      color: ${inputText} !important;
-    }
-    .input-wrapper input::placeholder {
-      color: ${placeholderText} !important;
-    }
-    .send-btn {
-      background-color: ${sendBtnBg} !important;
-      color: ${sendBtnIcon} !important;
-    }
-    .floating-button {
-      background-color: ${launcherBg} !important;
-      color: ${launcherIcon} !important;
-    }
-
-    ${userCustomCss}
-  `;
-}
 
 export function WidgetStudio({ projectId }: { projectId: string }) {
   const { session } = useAuth();
@@ -327,8 +256,9 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
     enabled: !!projectId,
   });
 
-  const [formData, setFormData] = useState<any>({
+  const [formData, setFormData] = useState<WidgetSettingsData>({
     botName: "AI Assistant",
+    botAvatar: null,
     welcomeMessage: "Hello 👋 How can I help you today?",
     inputPlaceholder: "Ask a question...",
     onlineStatus: "Online",
@@ -336,137 +266,120 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
     displayMode: "floating",
     position: "bottom-right",
     isEnabled: true,
-    appearance: {
-      themeMode: "all",
-      widgetBg: "#18181b",
-      headerBg: "#8B5CF6",
-      headerText: "#ffffff",
-      aiMsgBg: "#18181b",
-      aiMsgText: "#f4f4f5",
-      userMsgBg: "#8B5CF6",
-      userMsgText: "#ffffff",
-      inputBg: "#09090b",
-      inputText: "#f4f4f5",
-      placeholderText: "#a1a1aa",
-      sendBtnBg: "#8B5CF6",
-      sendBtnIcon: "#ffffff",
-      launcherBg: "#8B5CF6",
-      launcherIcon: "#ffffff",
-      borderColor: "#27272a",
-      statusColor: "#10b981"
-    }
+    allowedDomains: [],
+    humanHandoffLinks: {},
+    appearance: { ...DEFAULT_WIDGET_APPEARANCE },
   });
 
-  // Preview interactive chat messages
-  const [previewMessages, setPreviewMessages] = useState<Array<{ role: 'bot' | 'user'; text: string }>>([]);
+  // Preview interactive chat messages & state
+  const [previewMessages, setPreviewMessages] = useState<Array<{ role: "bot" | "user"; text: string; time: string }>>([]);
   const [previewInput, setPreviewInput] = useState("");
-  
+  const [previewTyping, setPreviewTyping] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(true);
+  const [previewExpanded, setPreviewExpanded] = useState(false);
+
   // Custom CSS states
   const [editorCss, setEditorCss] = useState("");
-  const [activePreviewCss, setActivePreviewCss] = useState("");
   const [validationError, setValidationError] = useState<string | null>(null);
-  
+
   // Custom CSS Assistant states
   const [isAssistantOpen, setIsAssistantOpen] = useState(false);
   const [previewMode, setPreviewMode] = useState<"desktop" | "tablet" | "mobile">("desktop");
   const [parsedSelectors, setParsedSelectors] = useState<any[]>([]);
   const [selectorSearch, setSelectorSearch] = useState("");
   const [selectedSelector, setSelectedSelector] = useState<any>(null);
-  
+
   // AI Generator states
   const [aiPrompt, setAiPrompt] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiCssResult, setAiCssResult] = useState<string | null>(null);
   const [aiDisabled, setAiDisabled] = useState(false);
-  
+
   // Copy state trackers
   const [copiedTemplate, setCopiedTemplate] = useState<string | null>(null);
-  const [copiedExample, setCopiedExample] = useState<string | null>(null);
+  const [, setCopiedExample] = useState<string | null>(null);
 
   useEffect(() => {
     if (settings) {
       const initialCss = settings.customCss || "";
       const val = validateCSS(initialCss);
-      
+
       const app = settings.appearance || {};
-      const mergedFormData = {
+      const mergedFormData: WidgetSettingsData = {
         ...settings,
         botName: settings.botName || "AI Assistant",
+        botAvatar: settings.botAvatar || null,
         welcomeMessage: settings.welcomeMessage || "Hello 👋 How can I help you today?",
         inputPlaceholder: settings.inputPlaceholder || "Ask a question...",
         onlineStatus: settings.onlineStatus || "Online",
         themeColor: settings.themeColor || "#8B5CF6",
+        displayMode: settings.displayMode || "floating",
+        position: settings.position || "bottom-right",
+        isEnabled: settings.isEnabled ?? true,
         appearance: {
+          ...DEFAULT_WIDGET_APPEARANCE,
+          ...app,
           themeMode: app.themeMode || "all",
-          widgetBg: app.widgetBg || "#18181b",
           headerBg: app.headerBg || settings.themeColor || "#8B5CF6",
-          headerText: app.headerText || "#ffffff",
-          aiMsgBg: app.aiMsgBg || "#18181b",
-          aiMsgText: app.aiMsgText || "#f4f4f5",
           userMsgBg: app.userMsgBg || settings.themeColor || "#8B5CF6",
-          userMsgText: app.userMsgText || "#ffffff",
-          inputBg: app.inputBg || "#09090b",
-          inputText: app.inputText || "#f4f4f5",
-          placeholderText: app.placeholderText || "#a1a1aa",
           sendBtnBg: app.sendBtnBg || settings.themeColor || "#8B5CF6",
-          sendBtnIcon: app.sendBtnIcon || "#ffffff",
           launcherBg: app.launcherBg || settings.themeColor || "#8B5CF6",
-          launcherIcon: app.launcherIcon || "#ffffff",
-          borderColor: app.borderColor || "#27272a",
-          statusColor: app.statusColor || "#10b981"
-        }
+        },
       };
 
       if (initialCss && val.error === "This does not appear to be CSS") {
-        console.warn("Widget settings contained non-CSS content in customCss field. Discarding.");
         setFormData({ ...mergedFormData, customCss: "" });
         setEditorCss("");
-        setActivePreviewCss("");
         setValidationError(null);
       } else {
         setFormData(mergedFormData);
         setEditorCss(initialCss);
-        setActivePreviewCss(initialCss);
-        setValidationError(val.valid ? null : (val.error || "Invalid CSS syntax"));
+        setValidationError(val.valid ? null : val.error || "Invalid CSS syntax");
       }
     }
   }, [settings]);
 
-  // Dynamic selector parsing
   useEffect(() => {
     const fallbackClasses = [
-      ".widget-wrapper", ".chat-panel", ".header", ".avatar", ".title", ".subtitle", 
-      ".close-btn", ".messages", ".message", ".message.bot", ".message.user", 
+      ".widget-wrapper", ".chat-panel", ".header", ".avatar", ".title", ".subtitle",
+      ".close-btn", ".messages", ".message", ".message.bot", ".message.user",
       ".input-area", ".input-wrapper", ".send-btn", ".floating-button"
     ];
-    setParsedSelectors(fallbackClasses.map(name => ({
+    setParsedSelectors(fallbackClasses.map((name) => ({
       name,
       ...getSelectorMetadata(name)
     })));
   }, []);
 
   const updateMutation = useMutation({
-    mutationFn: async (data: any) => {
+    mutationFn: async (data: WidgetSettingsData) => {
       const res = await authFetch(apiUrl(`/api/projects/${projectId}/widget/settings`), {
         method: "PUT",
         body: JSON.stringify(data),
       });
-      if (!res.ok) throw new Error("Failed to update widget settings");
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.error || "Failed to update widget settings");
+      }
       return res.json();
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["widget-settings", projectId] });
       toast({ title: "Widget settings saved successfully!" });
     },
-    onError: () => toast({ title: "Failed to save settings", variant: "destructive" }),
+    onError: (err: any) => toast({
+      title: "Failed to save settings",
+      description: err?.message,
+      variant: "destructive"
+    }),
   });
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (validationError) {
-      toast({ 
-        title: "Warning: CSS has syntax errors", 
+      toast({
+        title: "Warning: CSS has syntax errors",
         description: "Your changes will be saved, but invalid CSS may not render cleanly.",
         variant: "destructive"
       });
@@ -474,84 +387,96 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
     updateMutation.mutate(formData);
   };
 
+  const updateAppearance = (patch: Partial<WidgetAppearance>) => {
+    setFormData((prev) => ({
+      ...prev,
+      appearance: {
+        ...(prev.appearance || {}),
+        ...patch,
+      },
+    }));
+  };
+
   const handleCssChange = (value: string) => {
     setEditorCss(value);
     const val = validateCSS(value);
-    if (val.valid) {
-      setValidationError(null);
-      setActivePreviewCss(value);
-    } else {
-      setValidationError(val.error || "Syntax Error");
-    }
-    setFormData((prev: any) => ({ ...prev, customCss: value }));
+    setValidationError(val.valid ? null : val.error || "Syntax Error");
+    setFormData((prev) => ({ ...prev, customCss: value }));
   };
 
   const handleResetAppearance = () => {
     if (window.confirm("Are you sure you want to reset appearance settings? Your knowledge base and API keys will not be affected.")) {
-      const resetForm = {
-        ...formData,
+      setFormData((prev) => ({
+        ...prev,
         botName: "AI Assistant",
+        botAvatar: null,
         welcomeMessage: "Hello 👋 How can I help you today?",
         inputPlaceholder: "Ask a question...",
         onlineStatus: "Online",
         themeColor: "#8B5CF6",
+        displayMode: "floating",
+        position: "bottom-right",
         customCss: "",
         appearance: {
-          themeMode: "all",
-          widgetBg: "#18181b",
-          headerBg: "#8B5CF6",
-          headerText: "#ffffff",
-          aiMsgBg: "#18181b",
-          aiMsgText: "#f4f4f5",
-          userMsgBg: "#8B5CF6",
-          userMsgText: "#ffffff",
-          inputBg: "#09090b",
-          inputText: "#f4f4f5",
-          placeholderText: "#a1a1aa",
-          sendBtnBg: "#8B5CF6",
-          sendBtnIcon: "#ffffff",
-          launcherBg: "#8B5CF6",
-          launcherIcon: "#ffffff",
-          borderColor: "#27272a",
-          statusColor: "#10b981"
-        }
-      };
-      setFormData(resetForm);
+          ...DEFAULT_WIDGET_APPEARANCE,
+          contactSharingPolicy: prev.appearance?.contactSharingPolicy,
+        },
+      }));
       setEditorCss("");
-      setActivePreviewCss("");
       setValidationError(null);
       toast({ title: "Appearance reset to defaults" });
     }
   };
 
   const updateAppearanceColor = (colorKey: string, hexValue: string) => {
-    setFormData((prev: any) => ({
-      ...prev,
-      appearance: {
-        ...(prev.appearance || {}),
-        themeMode: "custom",
-        [colorKey]: hexValue
-      }
-    }));
+    updateAppearance({
+      themeMode: "custom",
+      [colorKey]: hexValue,
+    });
   };
 
   const handleSendPreviewMessage = (e: React.FormEvent) => {
     e.preventDefault();
     if (!previewInput.trim()) return;
     const userText = previewInput.trim();
-    setPreviewMessages(prev => [...prev, { role: "user", text: userText }]);
+    const nowTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    setPreviewMessages((prev) => [...prev, { role: "user", text: userText, time: nowTime }]);
     setPreviewInput("");
+    setPreviewTyping(true);
 
     setTimeout(() => {
-      setPreviewMessages(prev => [...prev, { 
-        role: "bot", 
-        text: `Thanks for testing! I am ${formData.botName || "AI Assistant"}. Your styling updates look great!` 
-      }]);
-    }, 400);
+      setPreviewTyping(false);
+      const replyTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      setPreviewMessages((prev) => [
+        ...prev,
+        {
+          role: "bot",
+          text: `Simulated preview response from ${resolved.headerTitle || formData.botName || "AI Assistant"}: Your layout, colors, and message styles are applied live!`,
+          time: replyTime,
+        },
+      ]);
+    }, 550);
   };
 
-  const applyThemePreset = (preset: typeof CSS_THEMES[0]) => {
-    setFormData((prev: any) => ({
+  const applyVisualPreset = (preset: WidgetVisualPreset) => {
+    setFormData((prev) => ({
+      ...prev,
+      themeColor: preset.themeColor,
+      appearance: {
+        ...(prev.appearance || {}),
+        ...preset.appearance,
+        secondaryColor: preset.secondaryColor,
+        headerBg: preset.themeColor,
+        userMsgBg: preset.themeColor,
+        sendBtnBg: preset.themeColor,
+        launcherBg: preset.themeColor,
+      },
+    }));
+    toast({ title: `Applied "${preset.name}" preset` });
+  };
+
+  const applyCssThemePreset = (preset: typeof CSS_THEMES[0]) => {
+    setFormData((prev) => ({
       ...prev,
       themeColor: preset.themeColor,
       appearance: {
@@ -559,16 +484,16 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
         headerBg: preset.themeColor,
         userMsgBg: preset.themeColor,
         sendBtnBg: preset.themeColor,
-        launcherBg: preset.themeColor
-      }
+        launcherBg: preset.themeColor,
+      },
     }));
     handleCssChange(preset.css);
-    toast({ title: `Applied ${preset.name} preset` });
+    toast({ title: `Applied ${preset.name} CSS template` });
   };
 
-  const handleCopyText = (text: string, name: string, type: 'template' | 'example') => {
+  const handleCopyText = (text: string, name: string, type: "template" | "example") => {
     navigator.clipboard.writeText(text);
-    if (type === 'template') {
+    if (type === "template") {
       setCopiedTemplate(name);
       setTimeout(() => setCopiedTemplate(null), 1500);
     } else {
@@ -647,20 +572,49 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
     }
   };
 
-  const filteredSelectors = parsedSelectors.filter(s => 
+  const filteredSelectors = parsedSelectors.filter((s) =>
     s.name.toLowerCase().includes(selectorSearch.toLowerCase()) ||
     s.description.toLowerCase().includes(selectorSearch.toLowerCase())
   );
 
+  const resolved = resolveWidgetAppearance(formData);
   const calculatedPreviewCss = generateWidgetCss(formData);
+  const isBottomLeft = formData.position === "bottom-left";
+  const isFullScreenMode = formData.displayMode === "full-screen";
+  const isPanelMode = formData.displayMode === "panel";
+  const isMobileFull = previewMode === "mobile" && resolved.mobileBehavior === "fullscreen";
 
   if (isLoading) return <div className="flex justify-center p-8"><Loader2 className="animate-spin w-6 h-6 text-primary" /></div>;
+
+  const previewTitle = resolved.headerTitle || formData.botName || "AI Assistant";
+  const previewSubtitle = resolved.headerSubtitle || formData.onlineStatus || "Online";
+
+  const renderPreviewAvatar = () => {
+    if (!resolved.showAvatar) return null;
+    const initial = (formData.botName || "A").charAt(0).toUpperCase();
+    const avatarUrl = formData.botAvatar?.trim();
+    return (
+      <div className="avatar w-8 h-8 rounded-full bg-white/20 flex items-center justify-center font-bold text-xs overflow-hidden shrink-0">
+        {avatarUrl ? (
+          <img
+            src={avatarUrl}
+            alt={formData.botName || "Bot"}
+            className="w-full h-full object-cover"
+            onError={(e) => {
+              (e.currentTarget as HTMLImageElement).style.display = "none";
+            }}
+          />
+        ) : (
+          initial
+        )}
+      </div>
+    );
+  };
 
   return (
     <TooltipProvider>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 mt-6">
-        
-        {/* Left Column: Redesigned Settings Form */}
+        {/* Left Column: Customization Controls */}
         <Card className="bg-card border-border flex flex-col justify-between shadow-sm">
           <CardHeader className="pb-4">
             <div className="flex items-center justify-between">
@@ -670,7 +624,7 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
                   Widget Studio
                 </CardTitle>
                 <CardDescription className="text-xs">
-                  Customize the appearance and behavior of your customer chatbot without writing code.
+                  Customize layout, theme, branding, messages, composer, and behavior for your embedded widget.
                 </CardDescription>
               </div>
 
@@ -682,27 +636,35 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
                 onClick={handleResetAppearance}
               >
                 <RotateCcw className="w-3.5 h-3.5 text-muted-foreground" />
-                Reset Appearance
+                Reset
               </Button>
             </div>
           </CardHeader>
 
           <CardContent className="flex-1 flex flex-col justify-between pt-0">
-            <Tabs defaultValue="appearance" className="w-full flex-1 flex flex-col justify-between">
-              <TabsList className="mb-6 w-full grid grid-cols-4 bg-muted/60 p-1">
-                <TabsTrigger value="basic" className="text-xs gap-1.5">
-                  <Sliders className="w-3.5 h-3.5" />
-                  Basic
+            <Tabs defaultValue="layout" className="w-full flex-1 flex flex-col justify-between">
+              <TabsList className="mb-5 w-full grid grid-cols-3 sm:grid-cols-6 bg-muted/60 p-1 h-auto gap-1">
+                <TabsTrigger value="layout" className="text-[11px] gap-1 py-1.5 px-2">
+                  <Layout className="w-3.5 h-3.5" />
+                  Layout
                 </TabsTrigger>
-                <TabsTrigger value="appearance" className="text-xs gap-1.5">
+                <TabsTrigger value="appearance" className="text-[11px] gap-1 py-1.5 px-2">
                   <Palette className="w-3.5 h-3.5" />
-                  Appearance
+                  Theme
                 </TabsTrigger>
-                <TabsTrigger value="text" className="text-xs gap-1.5">
-                  <Type className="w-3.5 h-3.5" />
-                  Content / Text
+                <TabsTrigger value="branding" className="text-[11px] gap-1 py-1.5 px-2">
+                  <UserCheck className="w-3.5 h-3.5" />
+                  Branding
                 </TabsTrigger>
-                <TabsTrigger value="advanced" className="text-xs gap-1.5">
+                <TabsTrigger value="messages" className="text-[11px] gap-1 py-1.5 px-2">
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  Messages
+                </TabsTrigger>
+                <TabsTrigger value="behavior" className="text-[11px] gap-1 py-1.5 px-2">
+                  <Zap className="w-3.5 h-3.5" />
+                  Behavior
+                </TabsTrigger>
+                <TabsTrigger value="advanced" className="text-[11px] gap-1 py-1.5 px-2">
                   <Code className="w-3.5 h-3.5" />
                   Advanced
                 </TabsTrigger>
@@ -710,10 +672,9 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
 
               <form onSubmit={handleSubmit} className="space-y-6 flex-1 flex flex-col justify-between">
                 <div className="space-y-6 flex-1">
-                  
-                  {/* TAB 1: BASIC SETTINGS */}
-                  <TabsContent value="basic" className="space-y-6 m-0">
-                    <div className="flex items-center justify-between p-4 bg-muted/40 border border-border rounded-lg">
+                  {/* TAB 1: LAYOUT */}
+                  <TabsContent value="layout" className="space-y-5 m-0">
+                    <div className="flex items-center justify-between p-3.5 bg-muted/40 border border-border rounded-lg">
                       <div>
                         <h3 className="text-sm font-medium text-foreground">Enable Widget</h3>
                         <p className="text-xs text-muted-foreground">Allow customer chatbot embed script to render on external websites</p>
@@ -724,180 +685,423 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
                       />
                     </div>
 
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium">Display Mode</label>
-                      <Select 
-                        value={formData.displayMode || "floating"} 
-                        onValueChange={(val) => setFormData({ ...formData, displayMode: val })}
-                      >
-                        <SelectTrigger>
-                          <SelectValue placeholder="Select mode" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="floating">Floating Bubble (Default FAB)</SelectItem>
-                          <SelectItem value="panel">Chat Panel (Slide-out Window)</SelectItem>
-                          <SelectItem value="full-screen">Full Screen Mobile Overlay</SelectItem>
-                          <SelectItem value="custom">Custom Container Element</SelectItem>
-                        </SelectContent>
-                      </Select>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-semibold">Display Mode</label>
+                        <Select
+                          value={formData.displayMode || "floating"}
+                          onValueChange={(val: any) => setFormData({ ...formData, displayMode: val })}
+                        >
+                          <SelectTrigger><SelectValue placeholder="Select mode" /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="floating">Floating Bubble (Default)</SelectItem>
+                            <SelectItem value="panel">Side Chat Panel</SelectItem>
+                            <SelectItem value="full-screen">Full-Screen Overlay</SelectItem>
+                            <SelectItem value="custom">Custom Container Element</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-semibold">Screen Position</label>
+                        <Select
+                          value={formData.position || "bottom-right"}
+                          onValueChange={(val: any) => setFormData({ ...formData, position: val })}
+                        >
+                          <SelectTrigger><SelectValue placeholder="Select position" /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="bottom-right">Bottom Right</SelectItem>
+                            <SelectItem value="bottom-left">Bottom Left</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
                     </div>
 
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium">Screen Position</label>
-                      <Select 
-                        value={formData.position || "bottom-right"} 
-                        onValueChange={(val) => setFormData({ ...formData, position: val })}
+                    <div className="space-y-3 p-3.5 bg-muted/20 border border-border rounded-lg">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-semibold">Chat Panel Dimensions</label>
+                        <span className="text-[11px] font-mono text-muted-foreground">
+                          {resolved.panelWidth} × {resolved.panelHeight}px
+                        </span>
+                      </div>
+                      <Select
+                        value={resolved.panelSizePreset}
+                        onValueChange={(val: WidgetPanelSizePreset) => {
+                          if (val !== "custom") {
+                            const preset = PANEL_SIZE_PRESETS[val];
+                            updateAppearance({
+                              panelSizePreset: val,
+                              panelWidth: preset.width,
+                              panelHeight: preset.height,
+                            });
+                          } else {
+                            updateAppearance({ panelSizePreset: "custom" });
+                          }
+                        }}
                       >
-                        <SelectTrigger>
-                          <SelectValue placeholder="Select position" />
-                        </SelectTrigger>
+                        <SelectTrigger><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="bottom-right">Bottom Right Corner</SelectItem>
-                          <SelectItem value="bottom-left">Bottom Left Corner</SelectItem>
+                          <SelectItem value="compact">Compact (340×480)</SelectItem>
+                          <SelectItem value="standard">Standard (380×600)</SelectItem>
+                          <SelectItem value="large">Large (440×680)</SelectItem>
+                          <SelectItem value="custom">Custom Dimensions</SelectItem>
                         </SelectContent>
                       </Select>
+
+                      <div className="grid grid-cols-2 gap-3 pt-1">
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-muted-foreground">Width (280–560px)</label>
+                          <Input
+                            type="number"
+                            min={280}
+                            max={560}
+                            value={resolved.panelWidth}
+                            onChange={(e) => updateAppearance({
+                              panelSizePreset: "custom",
+                              panelWidth: Math.max(280, Math.min(560, Number(e.target.value) || 380)),
+                            })}
+                            className="h-8 text-xs font-mono"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-muted-foreground">Height (400–800px)</label>
+                          <Input
+                            type="number"
+                            min={400}
+                            max={800}
+                            value={resolved.panelHeight}
+                            onChange={(e) => updateAppearance({
+                              panelSizePreset: "custom",
+                              panelHeight: Math.max(400, Math.min(800, Number(e.target.value) || 600)),
+                            })}
+                            className="h-8 text-xs font-mono"
+                          />
+                        </div>
+                      </div>
                     </div>
 
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium">Allowed Domains</label>
-                      <p className="text-xs text-muted-foreground">Comma-separated authorized domains (e.g. example.com, mystore.shop)</p>
-                      <Input 
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-semibold">Launcher Size</label>
+                        <Select
+                          value={resolved.launcherSize}
+                          onValueChange={(val: any) => updateAppearance({ launcherSize: val })}
+                        >
+                          <SelectTrigger><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="sm">Small (48px)</SelectItem>
+                            <SelectItem value="md">Medium (56px)</SelectItem>
+                            <SelectItem value="lg">Large (64px)</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-semibold">Mobile Behavior</label>
+                        <Select
+                          value={resolved.mobileBehavior}
+                          onValueChange={(val: any) => updateAppearance({ mobileBehavior: val })}
+                        >
+                          <SelectTrigger><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="fullscreen">Full-Screen Drawer</SelectItem>
+                            <SelectItem value="compact">Compact Floating Card</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold">Allowed Domains</label>
+                      <p className="text-[11px] text-muted-foreground">Comma-separated authorized domains (e.g. example.com, mystore.shop)</p>
+                      <Input
                         value={(formData.allowedDomains || []).join(", ")}
-                        onChange={(e) => setFormData({ 
-                          ...formData, 
-                          allowedDomains: e.target.value.split(",").map(d => d.trim()).filter(Boolean) 
+                        onChange={(e) => setFormData({
+                          ...formData,
+                          allowedDomains: e.target.value.split(",").map((d) => d.trim()).filter(Boolean),
                         })}
                         placeholder="example.com, localhost"
                       />
                     </div>
                   </TabsContent>
 
-                  {/* TAB 2: APPEARANCE CUSTOMIZATION */}
-                  <TabsContent value="appearance" className="space-y-6 m-0">
-                    
-                    {/* Theme Mode Toggle */}
-                    <div className="space-y-3 p-4 bg-muted/30 border border-border rounded-lg">
-                      <div className="flex items-center justify-between">
+                  {/* TAB 2: APPEARANCE */}
+                  <TabsContent value="appearance" className="space-y-5 m-0">
+                    {/* Theme Mode */}
+                    <div className="space-y-3 p-3.5 bg-muted/30 border border-border rounded-lg">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <label className="text-sm font-medium text-foreground">Color Customization Mode</label>
-                          <p className="text-xs text-muted-foreground">Choose simple global theme or individual element color overrides</p>
+                          <label className="text-xs font-semibold text-foreground">Theme Mode</label>
+                          <p className="text-[11px] text-muted-foreground">Light, dark, or custom element colors</p>
                         </div>
                         <div className="flex items-center gap-1 bg-zinc-900 border border-zinc-800 p-1 rounded-md">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={(formData.appearance?.themeMode || "all") === "all" ? "secondary" : "ghost"}
-                            className="h-7 text-xs px-3"
-                            onClick={() => setFormData((prev: any) => ({
-                              ...prev,
-                              appearance: { ...(prev.appearance || {}), themeMode: "all" }
-                            }))}
-                          >
-                            All (Global)
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={(formData.appearance?.themeMode || "all") === "custom" ? "secondary" : "ghost"}
-                            className="h-7 text-xs px-3"
-                            onClick={() => setFormData((prev: any) => ({
-                              ...prev,
-                              appearance: { ...(prev.appearance || {}), themeMode: "custom" }
-                            }))}
-                          >
-                            Custom Overrides
-                          </Button>
+                          {[
+                            { id: "dark", label: "Dark" },
+                            { id: "light", label: "Light" },
+                            { id: "custom", label: "Custom" },
+                          ].map((m) => {
+                            const active =
+                              m.id === "dark"
+                                ? resolved.themeMode === "dark" || resolved.themeMode === "all"
+                                : resolved.themeMode === m.id;
+                            return (
+                              <Button
+                                key={m.id}
+                                type="button"
+                                size="sm"
+                                variant={active ? "secondary" : "ghost"}
+                                className="h-7 text-xs px-2.5"
+                                onClick={() => updateAppearance({ themeMode: m.id as any })}
+                              >
+                                {m.label}
+                              </Button>
+                            );
+                          })}
                         </div>
                       </div>
 
-                      {/* Global Theme Color Picker */}
-                      <div className="space-y-2 pt-2 border-t border-border">
-                        <label className="text-xs font-semibold text-foreground">Global Theme Primary Color</label>
-                        <div className="flex items-center gap-3">
-                          <Input 
-                            type="color" 
-                            className="w-14 h-9 p-1 bg-card border border-border rounded cursor-pointer"
-                            value={formData.themeColor || "#8B5CF6"}
-                            onChange={(e) => {
-                              const newHex = e.target.value;
-                              setFormData((prev: any) => ({
-                                ...prev,
-                                themeColor: newHex,
-                                appearance: {
-                                  ...(prev.appearance || {}),
-                                  headerBg: newHex,
-                                  userMsgBg: newHex,
-                                  sendBtnBg: newHex,
-                                  launcherBg: newHex
-                                }
-                              }));
-                            }}
-                          />
-                          <Input 
-                            value={formData.themeColor || "#8B5CF6"}
-                            onChange={(e) => {
-                              const newHex = e.target.value;
-                              setFormData((prev: any) => ({
-                                ...prev,
-                                themeColor: newHex,
-                                appearance: {
-                                  ...(prev.appearance || {}),
-                                  headerBg: newHex,
-                                  userMsgBg: newHex,
-                                  sendBtnBg: newHex,
-                                  launcherBg: newHex
-                                }
-                              }));
-                            }}
-                            placeholder="#8B5CF6"
-                            className="font-mono text-xs"
-                          />
+                      {/* Primary & Secondary Colors */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-border">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold">Primary Color</label>
+                          <div className="flex items-center gap-2">
+                            <Input
+                              type="color"
+                              className="w-10 h-8 p-0.5 bg-card border border-border rounded cursor-pointer shrink-0"
+                              value={formData.themeColor || "#8B5CF6"}
+                              onChange={(e) => {
+                                const newHex = e.target.value;
+                                setFormData((prev) => ({
+                                  ...prev,
+                                  themeColor: newHex,
+                                  appearance: {
+                                    ...(prev.appearance || {}),
+                                    headerBg: newHex,
+                                    userMsgBg: newHex,
+                                    sendBtnBg: newHex,
+                                    launcherBg: newHex,
+                                  },
+                                }));
+                              }}
+                            />
+                            <Input
+                              value={formData.themeColor || "#8B5CF6"}
+                              onChange={(e) => {
+                                const newHex = e.target.value;
+                                setFormData((prev) => ({
+                                  ...prev,
+                                  themeColor: newHex,
+                                  appearance: {
+                                    ...(prev.appearance || {}),
+                                    headerBg: newHex,
+                                    userMsgBg: newHex,
+                                    sendBtnBg: newHex,
+                                    launcherBg: newHex,
+                                  },
+                                }));
+                              }}
+                              className="font-mono text-xs h-8"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold">Secondary / Gradient Color</label>
+                          <div className="flex items-center gap-2">
+                            <Input
+                              type="color"
+                              className="w-10 h-8 p-0.5 bg-card border border-border rounded cursor-pointer shrink-0"
+                              value={resolved.secondaryColor}
+                              onChange={(e) => updateAppearance({ secondaryColor: e.target.value })}
+                            />
+                            <Input
+                              value={resolved.secondaryColor}
+                              onChange={(e) => updateAppearance({ secondaryColor: e.target.value })}
+                              className="font-mono text-xs h-8"
+                            />
+                          </div>
                         </div>
                       </div>
                     </div>
 
-                    {/* Presets */}
+                    {/* Visual Theme Presets */}
                     <div className="space-y-2">
-                      <label className="text-xs font-semibold text-foreground">Theme Presets</label>
+                      <label className="text-xs font-semibold">Theme Presets</label>
                       <div className="flex flex-wrap gap-2">
-                        {CSS_THEMES.map((preset) => (
+                        {WIDGET_VISUAL_PRESETS.map((preset) => (
                           <Button
-                            key={preset.name}
+                            key={preset.id}
                             type="button"
                             variant="outline"
                             size="sm"
                             className="text-xs gap-1.5 h-8 border-border hover:bg-muted"
-                            onClick={() => applyThemePreset(preset)}
+                            onClick={() => applyVisualPreset(preset)}
                           >
-                            <span className="w-3 h-3 rounded-full inline-block border border-white/20" style={{ backgroundColor: preset.themeColor }}></span>
+                            <span
+                              className="w-3 h-3 rounded-full inline-block border border-white/20"
+                              style={{ background: `linear-gradient(135deg, ${preset.themeColor}, ${preset.secondaryColor})` }}
+                            />
                             {preset.name}
                           </Button>
                         ))}
                       </div>
                     </div>
 
-                    {/* 16 Individual Color Overrides (Visible when Custom Mode is Active) */}
-                    {(formData.appearance?.themeMode === "custom") && (
-                      <div className="space-y-4 pt-2 border-t border-border animate-in fade-in duration-200">
+                    {/* Gradients, Borders, Shadows, Corners */}
+                    <div className="space-y-3 p-3.5 bg-muted/20 border border-border rounded-lg">
+                      <div className="flex items-center justify-between">
                         <div>
-                          <h4 className="text-sm font-semibold text-foreground">Individual Element Overrides</h4>
-                          <p className="text-xs text-muted-foreground">Customize colors for specific chat interface components.</p>
+                          <label className="text-xs font-semibold">Enable Gradients</label>
+                          <p className="text-[11px] text-muted-foreground">Blend primary and secondary colors</p>
                         </div>
+                        <Switch
+                          checked={resolved.useGradients}
+                          onCheckedChange={(c) => updateAppearance({
+                            useGradients: c,
+                            headerGradient: c,
+                            userBubbleGradient: c,
+                            launcherGradient: c,
+                          })}
+                        />
+                      </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[320px] overflow-y-auto pr-1">
+                      {resolved.useGradients && (
+                        <div className="flex flex-wrap gap-4 pt-1 border-t border-border/60 text-xs">
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <Switch checked={resolved.headerGradient} onCheckedChange={(c) => updateAppearance({ headerGradient: c })} />
+                            Header
+                          </label>
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <Switch checked={resolved.userBubbleGradient} onCheckedChange={(c) => updateAppearance({ userBubbleGradient: c })} />
+                            User Bubble
+                          </label>
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <Switch checked={resolved.launcherGradient} onCheckedChange={(c) => updateAppearance({ launcherGradient: c })} />
+                            Launcher
+                          </label>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-border/60">
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-muted-foreground">Shadow</label>
+                          <Select
+                            value={resolved.shadowIntensity}
+                            onValueChange={(val: any) => updateAppearance({ shadowIntensity: val })}
+                          >
+                            <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="none">None</SelectItem>
+                              <SelectItem value="subtle">Subtle</SelectItem>
+                              <SelectItem value="medium">Medium</SelectItem>
+                              <SelectItem value="strong">Strong</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-muted-foreground">Border (px)</label>
+                          <Input
+                            type="number"
+                            min={0}
+                            max={4}
+                            value={resolved.borderWidth}
+                            onChange={(e) => updateAppearance({ borderWidth: Math.max(0, Math.min(4, Number(e.target.value) || 0)) })}
+                            className="h-8 text-xs font-mono"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-muted-foreground">Panel Radius</label>
+                          <Input
+                            type="number"
+                            min={0}
+                            max={32}
+                            value={resolved.panelRadius}
+                            onChange={(e) => updateAppearance({ panelRadius: Math.max(0, Math.min(32, Number(e.target.value) || 0)) })}
+                            className="h-8 text-xs font-mono"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-muted-foreground">Bubble Radius</label>
+                          <Input
+                            type="number"
+                            min={0}
+                            max={24}
+                            value={resolved.bubbleRadius}
+                            onChange={(e) => updateAppearance({ bubbleRadius: Math.max(0, Math.min(24, Number(e.target.value) || 0)) })}
+                            className="h-8 text-xs font-mono"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Typography & Bubble Style */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-xs font-semibold">Font Family</label>
+                        <Select
+                          value={resolved.fontFamily}
+                          onValueChange={(val: any) => updateAppearance({ fontFamily: val })}
+                        >
+                          <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="system">System UI</SelectItem>
+                            <SelectItem value="inter">Inter</SelectItem>
+                            <SelectItem value="roboto">Roboto</SelectItem>
+                            <SelectItem value="poppins">Poppins</SelectItem>
+                            <SelectItem value="georgia">Georgia (Serif)</SelectItem>
+                            <SelectItem value="mono">Monospace</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-xs font-semibold">Font Size (px)</label>
+                        <Input
+                          type="number"
+                          min={12}
+                          max={18}
+                          value={resolved.fontSize}
+                          onChange={(e) => updateAppearance({ fontSize: Math.max(12, Math.min(18, Number(e.target.value) || 14)) })}
+                          className="h-8 text-xs font-mono"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-xs font-semibold">Bubble Style</label>
+                        <Select
+                          value={resolved.bubbleStyle}
+                          onValueChange={(val: any) => updateAppearance({ bubbleStyle: val })}
+                        >
+                          <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="rounded">Rounded</SelectItem>
+                            <SelectItem value="pill">Soft Pill</SelectItem>
+                            <SelectItem value="sharp">Sharp</SelectItem>
+                            <SelectItem value="bordered">Bordered</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+
+                    {/* 16 Individual Color Overrides */}
+                    {resolved.themeMode === "custom" && (
+                      <div className="space-y-3 pt-2 border-t border-border">
+                        <div>
+                          <h4 className="text-xs font-semibold text-foreground">Individual Element Overrides</h4>
+                          <p className="text-[11px] text-muted-foreground">Customize colors for specific chat interface components.</p>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[260px] overflow-y-auto pr-1">
                           {CUSTOM_COLOR_FIELDS.map((field) => {
                             const val = (formData.appearance && formData.appearance[field.key]) || field.default;
                             return (
                               <div key={field.key} className="space-y-1 p-2 bg-muted/20 border border-border/80 rounded-md">
                                 <label className="text-[11px] font-medium text-foreground block truncate">{field.label}</label>
                                 <div className="flex items-center gap-2">
-                                  <Input 
-                                    type="color" 
+                                  <Input
+                                    type="color"
                                     className="w-8 h-7 p-0.5 bg-card border border-border rounded cursor-pointer shrink-0"
                                     value={val}
                                     onChange={(e) => updateAppearanceColor(field.key, e.target.value)}
                                   />
-                                  <Input 
+                                  <Input
                                     value={val}
                                     onChange={(e) => updateAppearanceColor(field.key, e.target.value)}
                                     placeholder={field.default}
@@ -912,56 +1116,301 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
                     )}
                   </TabsContent>
 
-                  {/* TAB 3: CONTENT / TEXT CUSTOMIZATION */}
-                  <TabsContent value="text" className="space-y-6 m-0">
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium">Bot Name</label>
-                      <p className="text-xs text-muted-foreground">Displayed in chat header, avatar badge, and notifications</p>
-                      <Input 
-                        value={formData.botName || ""}
-                        onChange={(e) => setFormData({ ...formData, botName: e.target.value })}
-                        placeholder="NexusCRM AI"
-                      />
+                  {/* TAB 3: BRANDING */}
+                  <TabsContent value="branding" className="space-y-5 m-0">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-semibold">Assistant Name</label>
+                        <Input
+                          value={formData.botName || ""}
+                          onChange={(e) => setFormData({ ...formData, botName: e.target.value })}
+                          placeholder="AI Assistant"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-semibold">Business Logo / Avatar URL</label>
+                        <Input
+                          value={formData.botAvatar || ""}
+                          onChange={(e) => setFormData({ ...formData, botAvatar: e.target.value || null })}
+                          placeholder="https://example.com/logo.png"
+                        />
+                      </div>
                     </div>
 
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium">Welcome Message</label>
-                      <p className="text-xs text-muted-foreground">Initial message shown to visitors when opening the chatbot</p>
-                      <Textarea 
-                        value={formData.welcomeMessage || ""}
-                        onChange={(e) => setFormData({ ...formData, welcomeMessage: e.target.value })}
-                        placeholder="Hello 👋 How can I help you today?"
-                        className="h-24"
-                      />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-semibold">Header Title (Optional Override)</label>
+                        <Input
+                          value={resolved.headerTitle}
+                          onChange={(e) => updateAppearance({ headerTitle: e.target.value })}
+                          placeholder={formData.botName || "Defaults to Assistant Name"}
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-semibold">Header Subtitle (Optional Override)</label>
+                        <Input
+                          value={resolved.headerSubtitle}
+                          onChange={(e) => updateAppearance({ headerSubtitle: e.target.value })}
+                          placeholder={formData.onlineStatus || "Defaults to Online Status"}
+                        />
+                      </div>
                     </div>
 
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium">Chat Input Placeholder</label>
-                      <p className="text-xs text-muted-foreground">Text displayed inside the pill input box before typing</p>
-                      <Input 
-                        value={formData.inputPlaceholder || ""}
-                        onChange={(e) => setFormData({ ...formData, inputPlaceholder: e.target.value })}
-                        placeholder="Ask a question..."
-                      />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-semibold">Online Status Text</label>
+                        <Input
+                          value={formData.onlineStatus || ""}
+                          onChange={(e) => setFormData({ ...formData, onlineStatus: e.target.value })}
+                          placeholder="Online"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-semibold">Status Dot Color</label>
+                        <div className="flex items-center gap-2">
+                          <Input
+                            type="color"
+                            className="w-10 h-9 p-0.5 bg-card border border-border rounded cursor-pointer shrink-0"
+                            value={resolved.statusColor}
+                            onChange={(e) => updateAppearance({ statusColor: e.target.value })}
+                          />
+                          <Input
+                            value={resolved.statusColor}
+                            onChange={(e) => updateAppearance({ statusColor: e.target.value })}
+                            className="font-mono text-xs"
+                          />
+                        </div>
+                      </div>
                     </div>
 
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium">Online Status Text</label>
-                      <p className="text-xs text-muted-foreground">Status text next to the green status indicator dot in the header</p>
-                      <Input 
-                        value={formData.onlineStatus || ""}
-                        onChange={(e) => setFormData({ ...formData, onlineStatus: e.target.value })}
-                        placeholder="Online"
-                      />
+                    <div className="space-y-3 p-3.5 bg-muted/20 border border-border rounded-lg">
+                      <label className="text-xs font-semibold block">Branding Visibility</label>
+                      <div className="grid grid-cols-2 gap-3 text-xs">
+                        <label className="flex items-center justify-between p-2 rounded border border-border/60 bg-background/40">
+                          <span>Show Header</span>
+                          <Switch checked={resolved.showHeader} onCheckedChange={(c) => updateAppearance({ showHeader: c })} />
+                        </label>
+                        <label className="flex items-center justify-between p-2 rounded border border-border/60 bg-background/40">
+                          <span>Show Avatar</span>
+                          <Switch checked={resolved.showAvatar} onCheckedChange={(c) => updateAppearance({ showAvatar: c })} />
+                        </label>
+                        <label className="flex items-center justify-between p-2 rounded border border-border/60 bg-background/40">
+                          <span>Show Online Status</span>
+                          <Switch checked={resolved.showStatus} onCheckedChange={(c) => updateAppearance({ showStatus: c })} />
+                        </label>
+                        <label className="flex items-center justify-between p-2 rounded border border-border/60 bg-background/40">
+                          <span>Show Powered By</span>
+                          <Switch checked={resolved.showPoweredBy} onCheckedChange={(c) => updateAppearance({ showPoweredBy: c })} />
+                        </label>
+                      </div>
                     </div>
                   </TabsContent>
 
-                  {/* TAB 4: ADVANCED & CUSTOM CSS */}
+                  {/* TAB 4: MESSAGES & COMPOSER */}
+                  <TabsContent value="messages" className="space-y-5 m-0">
+                    <div className="space-y-3 p-3.5 bg-muted/20 border border-border rounded-lg">
+                      <label className="text-xs font-semibold block">Chat Messages</label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-muted-foreground">Message Spacing</label>
+                          <Select
+                            value={resolved.messageSpacing}
+                            onValueChange={(val: any) => updateAppearance({ messageSpacing: val })}
+                          >
+                            <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="compact">Compact</SelectItem>
+                              <SelectItem value="comfortable">Comfortable</SelectItem>
+                              <SelectItem value="spacious">Spacious</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-muted-foreground">Message Alignment</label>
+                          <Select
+                            value={resolved.messageAlignment}
+                            onValueChange={(val: any) => updateAppearance({ messageAlignment: val })}
+                          >
+                            <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="standard">Standard (User Right / AI Left)</SelectItem>
+                              <SelectItem value="left">All Left-Aligned</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 text-xs">
+                        <label className="flex items-center justify-between p-2 rounded border border-border/60 bg-background/40">
+                          <span>Typing Indicator</span>
+                          <Switch checked={resolved.showTypingIndicator} onCheckedChange={(c) => updateAppearance({ showTypingIndicator: c })} />
+                        </label>
+                        <label className="flex items-center justify-between p-2 rounded border border-border/60 bg-background/40">
+                          <span>Timestamps</span>
+                          <Switch checked={resolved.showTimestamps} onCheckedChange={(c) => updateAppearance({ showTimestamps: c })} />
+                        </label>
+                        <label className="flex items-center justify-between p-2 rounded border border-border/60 bg-background/40">
+                          <span>Feedback Icons</span>
+                          <Switch checked={resolved.showFeedback} onCheckedChange={(c) => updateAppearance({ showFeedback: c })} />
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="space-y-3 p-3.5 bg-muted/20 border border-border rounded-lg">
+                      <label className="text-xs font-semibold block">Composer</label>
+                      <div className="space-y-1.5">
+                        <label className="text-[11px] text-muted-foreground">Input Placeholder</label>
+                        <Input
+                          value={formData.inputPlaceholder || ""}
+                          onChange={(e) => setFormData({ ...formData, inputPlaceholder: e.target.value })}
+                          placeholder="Ask a question..."
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-muted-foreground">Input Bar Shape</label>
+                          <Select
+                            value={resolved.inputRadius}
+                            onValueChange={(val: any) => updateAppearance({ inputRadius: val })}
+                          >
+                            <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="pill">Pill</SelectItem>
+                              <SelectItem value="rounded">Rounded</SelectItem>
+                              <SelectItem value="square">Square</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-muted-foreground">Send Button Shape</label>
+                          <Select
+                            value={resolved.sendButtonStyle}
+                            onValueChange={(val: any) => updateAppearance({ sendButtonStyle: val })}
+                          >
+                            <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="circle">Circle</SelectItem>
+                              <SelectItem value="rounded">Rounded</SelectItem>
+                              <SelectItem value="square">Square</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 text-xs">
+                        <label className="flex items-center justify-between p-2 rounded border border-border/60 bg-background/40">
+                          <span>Show Microphone</span>
+                          <Switch checked={resolved.showMicrophone} onCheckedChange={(c) => updateAppearance({ showMicrophone: c })} />
+                        </label>
+                        <label className="flex items-center justify-between p-2 rounded border border-border/60 bg-background/40">
+                          <span>Enable Microphone</span>
+                          <Switch
+                            checked={resolved.microphoneEnabled}
+                            disabled={!resolved.showMicrophone}
+                            onCheckedChange={(c) => updateAppearance({ microphoneEnabled: c })}
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  </TabsContent>
+
+                  {/* TAB 5: BEHAVIOR */}
+                  <TabsContent value="behavior" className="space-y-5 m-0">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold">Welcome Message</label>
+                      <p className="text-[11px] text-muted-foreground">Initial greeting shown when visitors open the chatbot</p>
+                      <Textarea
+                        value={formData.welcomeMessage || ""}
+                        onChange={(e) => setFormData({ ...formData, welcomeMessage: e.target.value })}
+                        placeholder="Hello 👋 How can I help you today?"
+                        className="h-20"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold">Launcher Tooltip</label>
+                      <p className="text-[11px] text-muted-foreground">Optional callout pill displayed next to the closed launcher button</p>
+                      <Input
+                        value={resolved.launcherTooltip}
+                        onChange={(e) => updateAppearance({ launcherTooltip: e.target.value })}
+                        placeholder="Need help? Chat with us!"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-semibold">Auto-Open Behavior</label>
+                        <Select
+                          value={resolved.autoOpen}
+                          onValueChange={(val: any) => updateAppearance({ autoOpen: val })}
+                        >
+                          <SelectTrigger><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="never">Never (Click to Open)</SelectItem>
+                            <SelectItem value="immediately">Open Immediately</SelectItem>
+                            <SelectItem value="delay">Open After Delay</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      {resolved.autoOpen === "delay" && (
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-semibold">Auto-Open Delay (seconds)</label>
+                          <Input
+                            type="number"
+                            min={1}
+                            max={60}
+                            value={resolved.autoOpenDelaySeconds}
+                            onChange={(e) => updateAppearance({
+                              autoOpenDelaySeconds: Math.max(1, Math.min(60, Number(e.target.value) || 5)),
+                            })}
+                          />
+                        </div>
+                      )}
+
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-semibold">Open / Close Animation</label>
+                        <Select
+                          value={resolved.animationStyle}
+                          onValueChange={(val: any) => updateAppearance({ animationStyle: val })}
+                        >
+                          <SelectTrigger><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="slide">Slide & Scale</SelectItem>
+                            <SelectItem value="fade">Fade</SelectItem>
+                            <SelectItem value="scale">Pop Scale</SelectItem>
+                            <SelectItem value="none">None (Instant)</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <label className="flex items-center justify-between p-3 rounded-lg border border-border bg-muted/20">
+                        <div>
+                          <span className="font-medium block">Allow Expand / Minimize</span>
+                          <span className="text-[11px] text-muted-foreground">Show expand toggle in header</span>
+                        </div>
+                        <Switch checked={resolved.allowExpand} onCheckedChange={(c) => updateAppearance({ allowExpand: c })} />
+                      </label>
+
+                      <label className="flex items-center justify-between p-3 rounded-lg border border-border bg-muted/20">
+                        <div>
+                          <span className="font-medium block">Respect Reduced Motion</span>
+                          <span className="text-[11px] text-muted-foreground">Honor prefers-reduced-motion</span>
+                        </div>
+                        <Switch checked={resolved.respectReducedMotion} onCheckedChange={(c) => updateAppearance({ respectReducedMotion: c })} />
+                      </label>
+                    </div>
+                  </TabsContent>
+
+                  {/* TAB 6: ADVANCED & CUSTOM CSS */}
                   <TabsContent value="advanced" className="space-y-6 m-0">
                     {formData.displayMode === "custom" && (
                       <div className="space-y-2">
                         <label className="text-sm font-medium">Custom Container Element ID</label>
-                        <Input 
+                        <Input
                           value={formData.customContainerId || ""}
                           onChange={(e) => setFormData({ ...formData, customContainerId: e.target.value })}
                           placeholder="nova-chat-container"
@@ -1035,39 +1484,39 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
                     <div className="space-y-3 pt-2">
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2">
-                          <label className="text-sm font-medium text-foreground">Custom CSS Code</label>
-                          <button 
-                            type="button" 
+                          <label className="text-sm font-medium text-foreground">Custom CSS Code (Optional)</label>
+                          <button
+                            type="button"
                             onClick={() => setIsAssistantOpen(true)}
                             className="text-muted-foreground hover:text-primary transition-colors focus:outline-none"
-                            title="Open CSS Assistant System"
+                            title="Open CSS Assistant & AI Generator"
                           >
                             <Info className="w-4 h-4" />
                           </button>
                         </div>
-                        
+
                         <div className="flex items-center gap-2">
-                          <input 
-                            type="file" 
-                            id="import-css-file" 
-                            accept=".css" 
-                            onChange={handleImportCSS} 
-                            className="hidden" 
+                          <input
+                            type="file"
+                            id="import-css-file"
+                            accept=".css"
+                            onChange={handleImportCSS}
+                            className="hidden"
                           />
-                          <Button 
-                            type="button" 
-                            variant="ghost" 
-                            size="icon" 
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
                             className="w-7 h-7"
                             title="Import CSS file"
                             onClick={() => document.getElementById("import-css-file")?.click()}
                           >
                             <Upload className="w-4 h-4 text-muted-foreground hover:text-foreground" />
                           </Button>
-                          <Button 
-                            type="button" 
-                            variant="ghost" 
-                            size="icon" 
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
                             className="w-7 h-7"
                             title="Export CSS file"
                             onClick={handleExportCSS}
@@ -1076,40 +1525,48 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
                           </Button>
                         </div>
                       </div>
-                      
+
                       <div className="relative">
-                        <Textarea 
+                        <Textarea
                           value={editorCss}
                           onChange={(e) => handleCssChange(e.target.value)}
-                          placeholder="/* Type custom CSS overrides here. e.g. */&#10;.chat-panel { border-radius: 20px !important; }"
-                          className="font-mono text-[11px] h-44 bg-zinc-950 border-zinc-800 text-zinc-300 focus:border-zinc-700"
+                          placeholder="/* Optional custom CSS overrides. e.g. */&#10;.chat-panel { border-radius: 20px !important; }"
+                          className="font-mono text-[11px] h-40 bg-zinc-950 border-zinc-800 text-zinc-300 focus:border-zinc-700"
                         />
                       </div>
 
-                      {/* Real-time Syntax Validator UI */}
-                      <div className="flex items-center text-xs font-semibold mt-1">
+                      <div className="flex items-center justify-between text-xs font-semibold mt-1">
                         {editorCss.trim() === "" ? (
-                          <span className="text-muted-foreground/60">No custom CSS overrides (using appearance defaults)</span>
+                          <span className="text-muted-foreground/60">No custom CSS overrides (using studio settings)</span>
                         ) : validationError ? (
-                          <span className="text-red-500 flex items-center gap-1.5 animate-pulse">
+                          <span className="text-red-500 flex items-center gap-1.5">
                             <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                            {validationError === "This does not appear to be CSS" ? "❌ " : "❌ Syntax Error: "}{validationError}
+                            {validationError}
                           </span>
                         ) : (
                           <span className="text-green-500 flex items-center gap-1.5">
                             <Check className="w-3.5 h-3.5 shrink-0 bg-green-500/10 p-0.5 rounded-full" />
-                            ✓ Valid CSS (Live Preview Updated)
+                            Valid CSS (Live Preview Updated)
                           </span>
                         )}
+                        <Button
+                          type="button"
+                          variant="link"
+                          size="sm"
+                          className="h-auto p-0 text-xs text-primary"
+                          onClick={() => setIsAssistantOpen(true)}
+                        >
+                          Open CSS & AI Assistant →
+                        </Button>
                       </div>
                     </div>
                   </TabsContent>
                 </div>
 
-                <div className="pt-6 border-t border-border mt-auto">
-                  <Button 
-                    type="submit" 
-                    disabled={updateMutation.isPending || validationError === "This does not appear to be CSS"} 
+                <div className="pt-4 border-t border-border mt-auto">
+                  <Button
+                    type="submit"
+                    disabled={updateMutation.isPending || validationError === "This does not appear to be CSS"}
                     className="w-full gap-2 font-medium"
                   >
                     {updateMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
@@ -1123,42 +1580,47 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
 
         {/* Right Column: Reactive Live Preview Pane */}
         <Card className="bg-card border-border overflow-hidden flex flex-col sticky top-6 shadow-sm">
-          <div className="flex items-center justify-between border-b border-border bg-muted/30 pb-3 px-6 pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 pb-3 px-5 pt-4">
             <div>
               <CardTitle className="text-sm flex items-center gap-2">
                 <Eye className="w-4 h-4 text-primary" />
-                Live Preview
+                Live Widget Preview
+                <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                  Simulated Preview
+                </span>
               </CardTitle>
-              <CardDescription className="text-xs">Real-time reactive visual rendering of your customized chatbot</CardDescription>
+              <CardDescription className="text-xs">
+                Matches embedded widget layout, styles, and controls ({resolved.panelWidth}×{resolved.panelHeight}px)
+              </CardDescription>
             </div>
-            
+
             {/* Viewport Switcher */}
             <div className="flex items-center gap-1 bg-zinc-900 border border-zinc-800 p-1 rounded-lg">
-              <Button 
-                type="button" 
-                size="sm" 
+              <Button
+                type="button"
+                size="sm"
                 variant={previewMode === "desktop" ? "secondary" : "ghost"}
-                className="h-7 px-2.5 text-xs gap-1"
+                className="h-7 px-2 text-xs gap-1"
                 onClick={() => setPreviewMode("desktop")}
               >
                 <Monitor className="w-3.5 h-3.5" />
                 Desktop
               </Button>
-              <Button 
-                type="button" 
-                size="sm" 
+              <Button
+                type="button"
+                size="sm"
                 variant={previewMode === "tablet" ? "secondary" : "ghost"}
-                className="h-7 px-2.5 text-xs gap-1"
+                className="h-7 px-2 text-xs gap-1"
                 onClick={() => setPreviewMode("tablet")}
               >
                 <Tablet className="w-3.5 h-3.5" />
                 Tablet
               </Button>
-              <Button 
-                type="button" 
-                size="sm" 
+              <Button
+                type="button"
+                size="sm"
                 variant={previewMode === "mobile" ? "secondary" : "ghost"}
-                className="h-7 px-2.5 text-xs gap-1"
+                className="h-7 px-2 text-xs gap-1"
                 onClick={() => setPreviewMode("mobile")}
               >
                 <Smartphone className="w-3.5 h-3.5" />
@@ -1166,193 +1628,195 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
               </Button>
             </div>
           </div>
-          
-          <CardContent className="flex-1 bg-zinc-900 p-4 relative flex items-center justify-center overflow-auto h-[600px] min-h-[480px]">
-            {/* Inject Unified Calculated CSS into Preview Container */}
+
+          <CardContent className="flex-1 bg-zinc-900 p-4 relative flex items-center justify-center overflow-auto h-[620px] min-h-[500px]">
             <style dangerouslySetInnerHTML={{ __html: scopeCSS(calculatedPreviewCss, ".preview-container") }} />
 
             {/* Device Frame */}
-            <div 
-              className={`preview-container bg-zinc-950 border border-zinc-800 transition-all duration-300 relative overflow-hidden flex flex-col rounded-xl shadow-2xl`}
-              style={{ 
-                width: previewMode === "mobile" ? "340px" : previewMode === "tablet" ? "450px" : "100%",
-                height: previewMode === "mobile" ? "100%" : previewMode === "tablet" ? "480px" : "100%",
-                maxHeight: "100%"
+            <div
+              className="preview-container bg-zinc-950 border border-zinc-800 transition-all duration-300 relative overflow-hidden flex flex-col rounded-xl shadow-2xl"
+              style={{
+                width: previewMode === "mobile" ? "340px" : previewMode === "tablet" ? "480px" : "100%",
+                height: previewMode === "mobile" ? "100%" : previewMode === "tablet" ? "520px" : "100%",
+                maxHeight: "100%",
               }}
             >
-              {/* Background website mockup lines */}
-              <div className="p-6 opacity-10 pointer-events-none select-none">
-                <div className="w-3/4 h-5 bg-zinc-700 rounded mb-4"></div>
+              {/* Simulated host website background */}
+              <div className="p-6 opacity-15 pointer-events-none select-none">
+                <div className="w-2/3 h-5 bg-zinc-700 rounded mb-4"></div>
                 <div className="w-full h-3 bg-zinc-700 rounded mb-2"></div>
                 <div className="w-5/6 h-3 bg-zinc-700 rounded mb-2"></div>
-                <div className="w-2/3 h-3 bg-zinc-700 rounded"></div>
+                <div className="w-3/4 h-3 bg-zinc-700 rounded"></div>
               </div>
 
-              {/* Chat Panel preview */}
-              {previewMode === "mobile" ? (
-                /* Mobile Overlay */
-                <div className="chat-panel w-full h-full flex flex-col absolute inset-0 bg-[#18181b] border border-zinc-800 overflow-hidden">
-                  <div className="header p-4 flex items-center justify-between">
-                    <div className="header-info flex items-center gap-3">
-                      <div className="avatar w-8 h-8 rounded-full bg-white/20 flex items-center justify-center font-bold text-sm">
-                        {(formData.botName || "A").charAt(0)}
-                      </div>
-                      <div>
-                        <h4 className="title font-semibold text-sm leading-none">{formData.botName || "AI Assistant"}</h4>
-                        <span className="subtitle text-[10px] opacity-90 mt-1 flex items-center gap-1">
-                          <span className="status-dot w-1.5 h-1.5 rounded-full inline-block"></span>
-                          {formData.onlineStatus || "Online"}
-                        </span>
-                      </div>
-                    </div>
-                    <button type="button" className="close-btn opacity-80 hover:opacity-100" aria-label="Close">
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                  
-                  <div className="messages flex-1 p-4 bg-zinc-950 overflow-y-auto flex flex-col gap-3">
-                    <div className="message bot bg-zinc-900 text-zinc-200 text-xs p-3 rounded-2xl rounded-tl-none border border-zinc-800 max-w-[85%] self-start">
-                      {formData.welcomeMessage || "Hello 👋 How can I help you today?"}
-                    </div>
-
-                    {previewMessages.map((msg, idx) => (
-                      <div 
-                        key={idx} 
-                        className={`message ${msg.role === 'bot' ? 'bot self-start rounded-tl-none bg-zinc-900 border border-zinc-800 text-zinc-200' : 'user self-end rounded-tr-none text-white'} text-xs p-3 rounded-2xl max-w-[85%]`}
-                      >
-                        {msg.text}
-                      </div>
-                    ))}
-
-                    {/* Icon-Only Feedback controls inside preview */}
-                    <div className="feedback-actions flex gap-1.5 pt-2 border-t border-zinc-800/60 mt-1">
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <button type="button" className="fb-btn text-xs hover:scale-110 transition-transform p-1 opacity-70 hover:opacity-100" aria-label="Like">👍</button>
-                        </TooltipTrigger>
-                        <TooltipContent side="top" className="bg-zinc-800 text-zinc-100 text-[10px] px-2 py-0.5">Like</TooltipContent>
-                      </Tooltip>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <button type="button" className="fb-btn text-xs hover:scale-110 transition-transform p-1 opacity-70 hover:opacity-100" aria-label="Dislike">👎</button>
-                        </TooltipTrigger>
-                        <TooltipContent side="top" className="bg-zinc-800 text-zinc-100 text-[10px] px-2 py-0.5">Dislike</TooltipContent>
-                      </Tooltip>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <button type="button" className="fb-btn text-xs hover:scale-110 transition-transform p-1 opacity-70 hover:opacity-100" aria-label="Suggestion">💡</button>
-                        </TooltipTrigger>
-                        <TooltipContent side="top" className="bg-zinc-800 text-zinc-100 text-[10px] px-2 py-0.5">Suggestion</TooltipContent>
-                      </Tooltip>
-                    </div>
-                  </div>
-
-                  <form onSubmit={handleSendPreviewMessage} className="input-area p-3 bg-zinc-950 border-t border-zinc-800">
-                    <div className="input-wrapper bg-zinc-900 rounded-full flex items-center px-4 py-1.5 border border-zinc-800">
-                      <input 
-                        type="text" 
-                        className="flex-1 bg-transparent border-none text-zinc-200 text-xs focus:outline-none" 
-                        placeholder={formData.inputPlaceholder || "Ask a question..."} 
-                        value={previewInput}
-                        onChange={(e) => setPreviewInput(e.target.value)}
-                        aria-label="Preview chat input"
-                      />
-                      <button type="submit" className="send-btn ml-2 text-white shrink-0" aria-label="Send message">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              ) : (
-                /* Desktop & Tablet Floating Overlay Frame */
-                <div className="absolute inset-0 p-4 flex flex-col items-end justify-end pointer-events-none">
-                  <div className="chat-panel w-full bg-[#18181b] border border-zinc-800 rounded-2xl overflow-hidden shadow-2xl mb-4 flex flex-col pointer-events-auto" style={{ height: "370px", maxWidth: "310px" }}>
-                    <div className="header p-3.5 flex items-center justify-between">
-                      <div className="header-info flex items-center gap-2.5">
-                        <div className="avatar w-7 h-7 rounded-full bg-white/20 flex items-center justify-center font-bold text-xs">
-                          {(formData.botName || "A").charAt(0)}
+              {/* Widget Overlay Container */}
+              <div
+                className={`absolute inset-0 ${isFullScreenMode || isMobileFull ? "p-0" : "p-4"} flex flex-col justify-end ${isBottomLeft ? "items-start" : "items-end"} pointer-events-none`}
+              >
+                {previewOpen && (
+                  <div
+                    className="chat-panel open flex flex-col pointer-events-auto overflow-hidden transition-all duration-200"
+                    style={
+                      isFullScreenMode || isMobileFull
+                        ? { width: "100%", height: "100%", borderRadius: 0 }
+                        : isPanelMode
+                          ? {
+                              width: `min(100%, ${previewExpanded ? 460 : Math.min(resolved.panelWidth, 400)}px)`,
+                              height: "100%",
+                            }
+                          : {
+                              width: `min(100%, ${previewExpanded ? 460 : resolved.panelWidth}px)`,
+                              height: `min(calc(100% - 68px), ${previewExpanded ? 540 : resolved.panelHeight}px)`,
+                              marginBottom: "12px",
+                            }
+                    }
+                  >
+                    {resolved.showHeader ? (
+                      <div className="header p-3.5 flex items-center justify-between shrink-0">
+                        <div className="header-info flex items-center gap-2.5 min-w-0">
+                          {renderPreviewAvatar()}
+                          <div className="min-w-0">
+                            <h4 className="title font-semibold text-sm leading-none truncate">{previewTitle}</h4>
+                            {(resolved.showStatus || resolved.headerSubtitle) && (
+                              <span className="subtitle text-[11px] opacity-90 mt-1 flex items-center gap-1.5 truncate">
+                                {resolved.showStatus && <span className="status-dot w-1.5 h-1.5 rounded-full inline-block shrink-0" />}
+                                {previewSubtitle}
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <div>
-                          <h4 className="title font-semibold text-xs leading-none">{formData.botName || "AI Assistant"}</h4>
-                          <span className="subtitle text-[9px] opacity-90 mt-0.5 flex items-center gap-1">
-                            <span className="status-dot w-1.5 h-1.5 rounded-full inline-block"></span>
-                            {formData.onlineStatus || "Online"}
-                          </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {resolved.allowExpand && !isFullScreenMode && !isMobileFull && (
+                            <button
+                              type="button"
+                              className="expand-btn p-1 opacity-80 hover:opacity-100 rounded"
+                              onClick={() => setPreviewExpanded((v) => !v)}
+                              aria-label={previewExpanded ? "Minimize preview" : "Expand preview"}
+                            >
+                              {previewExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="close-btn p-1 opacity-80 hover:opacity-100 rounded"
+                            onClick={() => setPreviewOpen(false)}
+                            aria-label="Close preview"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
                         </div>
                       </div>
-                      <button type="button" className="close-btn opacity-80 hover:opacity-100" aria-label="Close">
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    
-                    <div className="messages flex-1 p-3 bg-zinc-950 overflow-y-auto flex flex-col gap-2.5">
-                      <div className="message bot bg-zinc-900 text-zinc-200 text-[11px] p-2.5 rounded-2xl rounded-tl-none border border-zinc-800 max-w-[85%] self-start">
-                        {formData.welcomeMessage || "Hello 👋 How can I help you today?"}
+                    ) : (
+                      <div className="flex justify-end p-2 shrink-0">
+                        <button
+                          type="button"
+                          className="close-btn p-1 rounded-full bg-black/30 text-white"
+                          onClick={() => setPreviewOpen(false)}
+                          aria-label="Close preview"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="messages flex-1 p-3.5 overflow-y-auto flex flex-col">
+                      <div className="message bot max-w-[85%]">
+                        <div>{formData.welcomeMessage || "Hello 👋 How can I help you today?"}</div>
+                        {resolved.showTimestamps && <span className="block text-[10px] opacity-60 mt-1">Just now</span>}
                       </div>
 
                       {previewMessages.map((msg, idx) => (
-                        <div 
-                          key={idx} 
-                          className={`message ${msg.role === 'bot' ? 'bot self-start rounded-tl-none bg-zinc-900 border border-zinc-800 text-zinc-200' : 'user self-end rounded-tr-none text-white'} text-[11px] p-2.5 rounded-2xl max-w-[85%]`}
-                        >
-                          {msg.text}
+                        <div key={idx} className={`message ${msg.role} max-w-[85%]`}>
+                          {msg.role === "bot" && (
+                            <div className="text-[9px] uppercase tracking-wider opacity-60 mb-1 font-semibold">
+                              Preview AI Response
+                            </div>
+                          )}
+                          <div>{msg.text}</div>
+                          {resolved.showTimestamps && <span className="block text-[10px] opacity-60 mt-1">{msg.time}</span>}
+                          {msg.role === "bot" && resolved.showFeedback && (
+                            <div className="feedback-actions flex gap-1.5 pt-1.5 border-t border-white/10 mt-2">
+                              <button type="button" className="fb-btn text-xs opacity-70 hover:opacity-100" aria-label="Like">👍</button>
+                              <button type="button" className="fb-btn text-xs opacity-70 hover:opacity-100" aria-label="Dislike">👎</button>
+                              <button type="button" className="fb-btn text-xs opacity-70 hover:opacity-100" aria-label="Suggestion">💡</button>
+                            </div>
+                          )}
                         </div>
                       ))}
 
-                      {/* Icon-Only Feedback Controls */}
-                      <div className="feedback-actions flex gap-1 pt-1.5 border-t border-zinc-800/60 mt-1">
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <button type="button" className="fb-btn text-[11px] hover:scale-110 transition-transform p-0.5 opacity-70 hover:opacity-100" aria-label="Like">👍</button>
-                          </TooltipTrigger>
-                          <TooltipContent side="top" className="bg-zinc-800 text-zinc-100 text-[10px] px-2 py-0.5">Like</TooltipContent>
-                        </Tooltip>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <button type="button" className="fb-btn text-[11px] hover:scale-110 transition-transform p-0.5 opacity-70 hover:opacity-100" aria-label="Dislike">👎</button>
-                          </TooltipTrigger>
-                          <TooltipContent side="top" className="bg-zinc-800 text-zinc-100 text-[10px] px-2 py-0.5">Dislike</TooltipContent>
-                        </Tooltip>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <button type="button" className="fb-btn text-[11px] hover:scale-110 transition-transform p-0.5 opacity-70 hover:opacity-100" aria-label="Suggestion">💡</button>
-                          </TooltipTrigger>
-                          <TooltipContent side="top" className="bg-zinc-800 text-zinc-100 text-[10px] px-2 py-0.5">Suggestion</TooltipContent>
-                        </Tooltip>
-                      </div>
+                      {previewTyping && resolved.showTypingIndicator && (
+                        <div className="message bot self-start flex items-center gap-1 py-2.5 px-3.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-current opacity-60 animate-bounce" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-current opacity-60 animate-bounce [animation-delay:120ms]" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-current opacity-60 animate-bounce [animation-delay:240ms]" />
+                        </div>
+                      )}
                     </div>
 
-                    <form onSubmit={handleSendPreviewMessage} className="input-area p-2.5 bg-zinc-950 border-t border-zinc-800">
-                      <div className="input-wrapper bg-zinc-900 rounded-full flex items-center px-3 py-1 border border-zinc-800">
-                        <input 
-                          type="text" 
-                          className="flex-1 bg-transparent border-none text-zinc-200 text-[11px] focus:outline-none" 
-                          placeholder={formData.inputPlaceholder || "Ask a question..."} 
+                    <form onSubmit={handleSendPreviewMessage} className="input-area p-3 shrink-0">
+                      <div className="input-wrapper flex items-center px-3.5 py-1 gap-1.5">
+                        <input
+                          type="text"
+                          className="flex-1 bg-transparent border-none focus:outline-none min-w-0 py-1.5"
+                          placeholder={formData.inputPlaceholder || "Ask a question..."}
                           value={previewInput}
                           onChange={(e) => setPreviewInput(e.target.value)}
                           aria-label="Preview chat input"
                         />
-                        <button type="submit" className="send-btn ml-1.5 text-white shrink-0" aria-label="Send message">
-                          <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+                        {resolved.showMicrophone && (
+                          <button
+                            type="button"
+                            disabled={!resolved.microphoneEnabled}
+                            className="mic-btn p-1 rounded-full disabled:opacity-40"
+                            title={resolved.microphoneEnabled ? "Voice input (simulated)" : "Microphone disabled"}
+                            aria-label="Voice input"
+                          >
+                            <Mic className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button type="submit" className="send-btn w-8 h-8 flex items-center justify-center shrink-0" aria-label="Send message">
+                          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
                         </button>
                       </div>
+                      {resolved.showPoweredBy && (
+                        <div className="text-center text-[10px] opacity-60 mt-1.5">Powered by NOVA AI</div>
+                      )}
                     </form>
                   </div>
+                )}
 
-                  {formData.displayMode === "floating" && (
-                    <div 
-                      className="floating-button w-11 h-11 rounded-full shadow-lg flex items-center justify-center text-white cursor-pointer pointer-events-auto shrink-0"
+                {(!previewOpen || formData.displayMode === "floating") && (
+                  <div className={`flex items-center gap-2.5 pointer-events-auto ${isBottomLeft ? "flex-row-reverse" : "flex-row"}`}>
+                    {!previewOpen && resolved.launcherTooltip && (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewOpen(true)}
+                        className="px-3 py-1.5 rounded-full text-xs font-medium shadow-lg border"
+                        style={{
+                          backgroundColor: resolved.widgetBg,
+                          color: resolved.aiMsgText,
+                          borderColor: resolved.borderColor,
+                        }}
+                      >
+                        {resolved.launcherTooltip}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setPreviewOpen((v) => !v)}
+                      className="floating-button shadow-lg flex items-center justify-center cursor-pointer shrink-0"
+                      aria-label={previewOpen ? "Minimize widget preview" : "Open widget preview"}
                     >
-                      <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m3 21 1.9-5.7a8.5 8.5 0 1 1 3.8 3.8z"/></svg>
-                    </div>
-                  )}
-                </div>
-              )}
+                      <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m3 21 1.9-5.7a8.5 8.5 0 1 1 3.8 3.8z"/></svg>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </CardContent>
         </Card>
 
-        {/* CSS Assistant Sheet */}
+        {/* CSS Assistant Sheet (Preserved) */}
         <Sheet open={isAssistantOpen} onOpenChange={setIsAssistantOpen}>
           <SheetContent className="w-[450px] sm:w-[500px] max-w-full overflow-y-auto flex flex-col bg-zinc-950 border-l border-zinc-800 text-zinc-100 p-6">
             <SheetHeader className="border-b border-zinc-800 pb-4 mb-4">
@@ -1361,7 +1825,7 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
                 Custom CSS Assistant
               </SheetTitle>
               <SheetDescription className="text-zinc-400 text-xs">
-                Learn widget styling, browse selectors, copy prompt templates for AI models, or apply built-in themes.
+                Browse widget selectors, apply built-in CSS templates, or use the AI CSS generator.
               </SheetDescription>
             </SheetHeader>
 
@@ -1375,11 +1839,10 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
                 </TabsTrigger>
               </TabsList>
 
-              {/* SELECTORS TAB */}
               <TabsContent value="selectors" className="space-y-4 flex-1 m-0">
                 <div className="relative">
                   <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-2.5" />
-                  <Input 
+                  <Input
                     placeholder="Search selector name or description..."
                     className="pl-9 bg-zinc-900 border-zinc-800 text-xs focus:border-zinc-700 h-9 text-zinc-200"
                     value={selectorSearch}
@@ -1400,8 +1863,8 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
                           <button
                             type="button"
                             className={`w-full text-left px-3 py-2 rounded-md transition-colors text-xs font-mono flex items-center justify-between ${
-                              selectedSelector?.name === sel.name 
-                                ? "bg-primary text-white" 
+                              selectedSelector?.name === sel.name
+                                ? "bg-primary text-white"
                                 : "bg-zinc-900 hover:bg-zinc-800 text-zinc-300"
                             }`}
                             onClick={() => setSelectedSelector(sel)}
@@ -1420,9 +1883,9 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
                 </div>
 
                 {selectedSelector && (
-                  <div className="p-4 bg-zinc-900 border border-zinc-800 rounded-lg space-y-3 relative animate-in fade-in duration-150">
-                    <button 
-                      type="button" 
+                  <div className="p-4 bg-zinc-900 border border-zinc-800 rounded-lg space-y-3 relative">
+                    <button
+                      type="button"
                       onClick={() => setSelectedSelector(null)}
                       className="absolute top-2 right-2 text-zinc-500 hover:text-zinc-200 focus:outline-none"
                     >
@@ -1433,7 +1896,6 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
                       <h4 className="text-xs font-semibold text-zinc-200 mt-2">What it controls</h4>
                       <p className="text-xs text-zinc-400 leading-relaxed mt-0.5">{selectedSelector.description}</p>
                     </div>
-                    
                     <div>
                       <h4 className="text-xs font-semibold text-zinc-200">Common CSS properties</h4>
                       <div className="flex flex-wrap gap-1 mt-1">
@@ -1442,9 +1904,8 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
                         ))}
                       </div>
                     </div>
-
                     <div className="pt-2 flex gap-2">
-                      <Button 
+                      <Button
                         type="button"
                         size="sm"
                         variant="outline"
@@ -1459,15 +1920,12 @@ export function WidgetStudio({ projectId }: { projectId: string }) {
                         <Play className="w-3 h-3 text-green-400" />
                         Inject Example
                       </Button>
-                      
-                      <Button 
+                      <Button
                         type="button"
                         size="sm"
                         className="w-full text-xs gap-1.5 h-8"
                         onClick={() => {
-                          const promptText = `I want to customize the "${selectedSelector.name}" selector in my chatbot widget.
-This selector controls: ${selectedSelector.description}
-Please generate custom CSS code for "${selectedSelector.name}".`;
+                          const promptText = `I want to customize the "${selectedSelector.name}" selector in my chatbot widget.\nThis selector controls: ${selectedSelector.description}\nPlease generate custom CSS code for "${selectedSelector.name}".`;
                           navigator.clipboard.writeText(promptText);
                           toast({ title: "Prompt template copied to clipboard!" });
                         }}
@@ -1480,7 +1938,6 @@ Please generate custom CSS code for "${selectedSelector.name}".`;
                 )}
               </TabsContent>
 
-              {/* THEMES TAB */}
               <TabsContent value="themes" className="space-y-4 flex-1 m-0">
                 <div className="space-y-3">
                   {CSS_THEMES.map((theme) => (
@@ -1490,21 +1947,21 @@ Please generate custom CSS code for "${selectedSelector.name}".`;
                         <p className="text-xs text-zinc-400 mt-1 leading-relaxed">{theme.description}</p>
                       </div>
                       <div className="flex gap-2">
-                        <Button 
+                        <Button
                           type="button"
                           size="sm"
                           className="text-xs gap-1 h-7.5 w-full bg-primary text-white"
-                          onClick={() => applyThemePreset(theme)}
+                          onClick={() => applyCssThemePreset(theme)}
                         >
                           <Play className="w-3 h-3" />
-                          Apply Preset
+                          Apply Template
                         </Button>
-                        <Button 
+                        <Button
                           type="button"
                           size="sm"
                           variant="outline"
                           className="text-xs gap-1 h-7.5 w-full border-zinc-800 hover:bg-zinc-800 bg-transparent"
-                          onClick={() => handleCopyText(theme.css, theme.name, 'template')}
+                          onClick={() => handleCopyText(theme.css, theme.name, "template")}
                         >
                           {copiedTemplate === theme.name ? <Check className="w-3.5 h-3.5 text-green-500" /> : <Copy className="w-3.5 h-3.5" />}
                           Copy CSS
@@ -1515,7 +1972,6 @@ Please generate custom CSS code for "${selectedSelector.name}".`;
                 </div>
               </TabsContent>
 
-              {/* AI GENERATOR TAB */}
               <TabsContent value="ai" className="space-y-4 flex-1 m-0">
                 {aiDisabled ? (
                   <div className="p-4 bg-yellow-500/10 border border-yellow-500/20 text-yellow-400 rounded-lg text-xs leading-relaxed flex gap-2.5">
@@ -1529,14 +1985,14 @@ Please generate custom CSS code for "${selectedSelector.name}".`;
                   <div className="space-y-4">
                     <form onSubmit={handleGenerateCSS} className="space-y-2">
                       <label className="text-xs font-semibold text-zinc-300">Describe desired widget appearance</label>
-                      <Textarea 
+                      <Textarea
                         placeholder="Make the header background dark blue, apply 16px rounded corners to messages..."
                         className="bg-zinc-900 border-zinc-800 text-xs text-zinc-200 focus:border-zinc-700 h-24 placeholder-zinc-500"
                         value={aiPrompt}
                         onChange={(e) => setAiPrompt(e.target.value)}
                       />
-                      <Button 
-                        type="submit" 
+                      <Button
+                        type="submit"
                         disabled={aiLoading || !aiPrompt.trim()}
                         className="w-full text-xs h-9 gap-1.5"
                       >
@@ -1553,15 +2009,15 @@ Please generate custom CSS code for "${selectedSelector.name}".`;
                     )}
 
                     {aiCssResult && (
-                      <div className="space-y-2 animate-in fade-in duration-150">
+                      <div className="space-y-2">
                         <div className="flex items-center justify-between">
                           <label className="text-xs font-semibold text-zinc-300">Generated CSS Output</label>
-                          <Button 
-                            type="button" 
-                            variant="ghost" 
-                            size="icon" 
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
                             className="h-6 w-6"
-                            onClick={() => handleCopyText(aiCssResult, 'ai-result', 'example')}
+                            onClick={() => handleCopyText(aiCssResult, "ai-result", "example")}
                           >
                             <Copy className="w-3.5 h-3.5 text-zinc-400" />
                           </Button>
@@ -1569,20 +2025,17 @@ Please generate custom CSS code for "${selectedSelector.name}".`;
                         <pre className="text-[10px] bg-zinc-950 p-3 rounded-lg border border-zinc-800 text-zinc-300 font-mono overflow-x-auto max-h-[180px]">
                           {aiCssResult}
                         </pre>
-                        
-                        <div className="flex gap-2">
-                          <Button 
-                            type="button"
-                            size="sm"
-                            className="w-full text-xs"
-                            onClick={() => {
-                              handleCssChange(aiCssResult);
-                              toast({ title: "Applied generated CSS to editor!" });
-                            }}
-                          >
-                            Apply to Editor
-                          </Button>
-                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="w-full text-xs"
+                          onClick={() => {
+                            handleCssChange(aiCssResult);
+                            toast({ title: "Applied generated CSS to editor!" });
+                          }}
+                        >
+                          Apply to Editor
+                        </Button>
                       </div>
                     )}
                   </div>

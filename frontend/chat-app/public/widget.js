@@ -85,6 +85,8 @@
   let config = null;
   let contextEngine = null;
   let isOpen = sessionStorage.getItem(storageKeyOpen) === 'true';
+  let isExpanded = false;
+  let autoOpenTimer = null;
   let isMobile = window.innerWidth <= 768;
 
   function generateSessionUuid() {
@@ -405,6 +407,28 @@
 
   window.__novaWidgetConfigs = window.__novaWidgetConfigs || {};
 
+  function scheduleAutoOpen() {
+    if (autoOpenTimer) {
+      clearTimeout(autoOpenTimer);
+      autoOpenTimer = null;
+    }
+    if (!config || isOpen) return;
+    if (sessionStorage.getItem(storageKeyOpen) !== null) return;
+    const resolved = resolveAppearance();
+    if (resolved.autoOpen === 'immediately') {
+      isOpen = true;
+      render();
+    } else if (resolved.autoOpen === 'delay') {
+      const delayMs = Math.max(1, Math.min(60, Number(resolved.autoOpenDelaySeconds) || 5)) * 1000;
+      autoOpenTimer = setTimeout(() => {
+        if (!isOpen && sessionStorage.getItem(storageKeyOpen) === null) {
+          isOpen = true;
+          render();
+        }
+      }, delayMs);
+    }
+  }
+
   async function loadConfig() {
     if (window.__novaWidgetConfigs[widgetToken]) {
       config = window.__novaWidgetConfigs[widgetToken];
@@ -416,6 +440,7 @@
       config = await res.json();
       window.__novaWidgetConfigs[widgetToken] = config;
       render();
+      scheduleAutoOpen();
       initContextEngine();
     } catch (err) {
       console.error("NOVA AI Widget Initialization failed:", err);
@@ -425,7 +450,7 @@
           themeColor: "#8B5CF6",
           welcomeMessage: "Hi there! How can I help you today?",
           onlineStatus: "Online",
-          displayMode: "bubble",
+          displayMode: "floating",
           position: "bottom-right"
         };
         render();
@@ -433,54 +458,188 @@
     }
   }
 
+  function resolveAppearance() {
+    const cfg = config || {};
+    const themeColor = cfg.themeColor || "#8B5CF6";
+    const app = cfg.appearance || {};
+    const mode = app.themeMode || "all";
+    const isCustom = mode === "custom";
+    const isLight = mode === "light";
+
+    const darkBase = {
+      widgetBg: "#18181b",
+      headerText: "#ffffff",
+      aiMsgBg: "#27272a",
+      aiMsgText: "#f4f4f5",
+      userMsgText: "#ffffff",
+      inputBg: "#09090b",
+      inputText: "#f4f4f5",
+      placeholderText: "#a1a1aa",
+      sendBtnIcon: "#ffffff",
+      launcherIcon: "#ffffff",
+      borderColor: "#27272a",
+      statusColor: "#10b981"
+    };
+
+    const lightBase = {
+      widgetBg: "#ffffff",
+      headerText: "#ffffff",
+      aiMsgBg: "#f4f4f5",
+      aiMsgText: "#18181b",
+      userMsgText: "#ffffff",
+      inputBg: "#f4f4f5",
+      inputText: "#18181b",
+      placeholderText: "#71717a",
+      sendBtnIcon: "#ffffff",
+      launcherIcon: "#ffffff",
+      borderColor: "#e4e4e7",
+      statusColor: "#10b981"
+    };
+
+    const base = isLight ? lightBase : darkBase;
+    const secondaryColor = app.secondaryColor || "#6366F1";
+
+    return {
+      themeMode: mode,
+      secondaryColor,
+      widgetBg: (isCustom && app.widgetBg) ? app.widgetBg : base.widgetBg,
+      headerBg: (isCustom && app.headerBg) ? app.headerBg : themeColor,
+      headerText: (isCustom && app.headerText) ? app.headerText : base.headerText,
+      aiMsgBg: (isCustom && app.aiMsgBg) ? app.aiMsgBg : base.aiMsgBg,
+      aiMsgText: (isCustom && app.aiMsgText) ? app.aiMsgText : base.aiMsgText,
+      userMsgBg: (isCustom && app.userMsgBg) ? app.userMsgBg : themeColor,
+      userMsgText: (isCustom && app.userMsgText) ? app.userMsgText : base.userMsgText,
+      inputBg: (isCustom && app.inputBg) ? app.inputBg : base.inputBg,
+      inputText: (isCustom && app.inputText) ? app.inputText : base.inputText,
+      placeholderText: (isCustom && app.placeholderText) ? app.placeholderText : base.placeholderText,
+      sendBtnBg: (isCustom && app.sendBtnBg) ? app.sendBtnBg : themeColor,
+      sendBtnIcon: (isCustom && app.sendBtnIcon) ? app.sendBtnIcon : base.sendBtnIcon,
+      launcherBg: (isCustom && app.launcherBg) ? app.launcherBg : themeColor,
+      launcherIcon: (isCustom && app.launcherIcon) ? app.launcherIcon : base.launcherIcon,
+      borderColor: (isCustom && app.borderColor) ? app.borderColor : base.borderColor,
+      statusColor: app.statusColor || base.statusColor,
+      useGradients: Boolean(app.useGradients),
+      headerGradient: Boolean(app.headerGradient),
+      userBubbleGradient: Boolean(app.userBubbleGradient),
+      launcherGradient: Boolean(app.launcherGradient),
+      borderWidth: typeof app.borderWidth === "number" ? Math.max(0, Math.min(4, app.borderWidth)) : 1,
+      shadowIntensity: app.shadowIntensity || "strong",
+      panelRadius: typeof app.panelRadius === "number" ? Math.max(0, Math.min(32, app.panelRadius)) : 16,
+      bubbleRadius: typeof app.bubbleRadius === "number" ? Math.max(0, Math.min(24, app.bubbleRadius)) : 16,
+      launcherRadius: typeof app.launcherRadius === "number" ? Math.max(0, Math.min(50, app.launcherRadius)) : 50,
+      fontFamily: app.fontFamily || "system",
+      fontSize: typeof app.fontSize === "number" ? Math.max(12, Math.min(18, app.fontSize)) : 14,
+      bubbleStyle: app.bubbleStyle || "rounded",
+      panelWidth: typeof app.panelWidth === "number" ? Math.max(280, Math.min(560, app.panelWidth)) : 380,
+      panelHeight: typeof app.panelHeight === "number" ? Math.max(400, Math.min(800, app.panelHeight)) : 600,
+      mobileBehavior: app.mobileBehavior || "fullscreen",
+      launcherSize: app.launcherSize || "md",
+      headerTitle: app.headerTitle || "",
+      headerSubtitle: app.headerSubtitle || "",
+      showHeader: app.showHeader !== false,
+      showAvatar: app.showAvatar !== false,
+      showStatus: app.showStatus !== false,
+      showPoweredBy: app.showPoweredBy !== false,
+      messageSpacing: app.messageSpacing || "comfortable",
+      messageAlignment: app.messageAlignment || "standard",
+      showTypingIndicator: app.showTypingIndicator !== false,
+      showTimestamps: Boolean(app.showTimestamps),
+      showFeedback: app.showFeedback !== false,
+      inputRadius: app.inputRadius || "pill",
+      sendButtonStyle: app.sendButtonStyle || "circle",
+      showMicrophone: Boolean(app.showMicrophone),
+      microphoneEnabled: app.microphoneEnabled !== false,
+      launcherTooltip: app.launcherTooltip || "",
+      autoOpen: app.autoOpen || "never",
+      autoOpenDelaySeconds: typeof app.autoOpenDelaySeconds === "number" ? app.autoOpenDelaySeconds : 5,
+      animationStyle: app.animationStyle || "slide",
+      allowExpand: app.allowExpand !== false,
+      respectReducedMotion: app.respectReducedMotion !== false
+    };
+  }
+
   function getBaseStyles() {
     const themeColor = config.themeColor || "#8B5CF6";
-    const app = config.appearance || {};
-    const isCustom = app.themeMode === "custom";
+    const r = resolveAppearance();
+    const isBottomLeft = config.position === "bottom-left";
+    const isSidePanel = config.displayMode === "panel";
+    const isFullScreen = config.displayMode === "full-screen";
 
-    const widgetBg = (isCustom && app.widgetBg) ? app.widgetBg : "#18181b";
-    const headerBg = (isCustom && app.headerBg) ? app.headerBg : themeColor;
-    const headerText = (isCustom && app.headerText) ? app.headerText : "#ffffff";
-    const aiMsgBg = (isCustom && app.aiMsgBg) ? app.aiMsgBg : "#18181b";
-    const aiMsgText = (isCustom && app.aiMsgText) ? app.aiMsgText : "#f4f4f5";
-    const userMsgBg = (isCustom && app.userMsgBg) ? app.userMsgBg : themeColor;
-    const userMsgText = (isCustom && app.userMsgText) ? app.userMsgText : "#ffffff";
-    const inputBg = (isCustom && app.inputBg) ? app.inputBg : "#09090b";
-    const inputText = (isCustom && app.inputText) ? app.inputText : "#f4f4f5";
-    const placeholderText = (isCustom && app.placeholderText) ? app.placeholderText : "#a1a1aa";
-    const sendBtnBg = (isCustom && app.sendBtnBg) ? app.sendBtnBg : themeColor;
-    const sendBtnIcon = (isCustom && app.sendBtnIcon) ? app.sendBtnIcon : "#ffffff";
-    const launcherBg = (isCustom && app.launcherBg) ? app.launcherBg : themeColor;
-    const launcherIcon = (isCustom && app.launcherIcon) ? app.launcherIcon : "#ffffff";
-    const borderColor = (isCustom && app.borderColor) ? app.borderColor : "#27272a";
-    const statusColor = (isCustom && app.statusColor) ? app.statusColor : "#10b981";
+    const fontMap = {
+      system: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
+      inter: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+      roboto: '"Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+      poppins: '"Poppins", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+      georgia: 'Georgia, "Times New Roman", Times, serif',
+      mono: '"JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace'
+    };
+    const fontStack = fontMap[r.fontFamily] || fontMap.system;
+
+    const shadowMap = {
+      none: "none",
+      subtle: "0 4px 12px rgba(0,0,0,0.14)",
+      medium: "0 12px 28px rgba(0,0,0,0.28)",
+      strong: "0 20px 40px rgba(0,0,0,0.42)"
+    };
+    const shadowValue = shadowMap[r.shadowIntensity] || shadowMap.strong;
+
+    const headerBgStyle = (r.useGradients && r.headerGradient)
+      ? `linear-gradient(135deg, ${r.headerBg}, ${r.secondaryColor})`
+      : r.headerBg;
+    const userMsgBgStyle = (r.useGradients && r.userBubbleGradient)
+      ? `linear-gradient(135deg, ${r.userMsgBg}, ${r.secondaryColor})`
+      : r.userMsgBg;
+    const launcherBgStyle = (r.useGradients && r.launcherGradient)
+      ? `linear-gradient(135deg, ${r.launcherBg}, ${r.secondaryColor})`
+      : r.launcherBg;
+
+    const bubbleRadius = r.bubbleStyle === "pill" ? 22 : r.bubbleStyle === "sharp" ? 6 : r.bubbleRadius;
+    const inputRadius = r.inputRadius === "square" ? "6px" : r.inputRadius === "rounded" ? "12px" : "9999px";
+    const sendBtnRadius = r.sendButtonStyle === "square" ? "6px" : r.sendButtonStyle === "rounded" ? "10px" : "50%";
+    const launcherPx = r.launcherSize === "sm" ? 48 : r.launcherSize === "lg" ? 64 : 56;
+    const msgGap = r.messageSpacing === "compact" ? "8px" : r.messageSpacing === "spacious" ? "20px" : "14px";
+    const msgPad = r.messageSpacing === "compact" ? "8px 12px" : r.messageSpacing === "spacious" ? "14px 18px" : "11px 15px";
+
+    const closedTransform = r.animationStyle === "fade"
+      ? "none"
+      : r.animationStyle === "scale"
+        ? "scale(0.9)"
+        : r.animationStyle === "none"
+          ? "none"
+          : "translateY(20px) scale(0.95)";
+    const panelTransition = r.animationStyle === "none"
+      ? "none"
+      : r.animationStyle === "fade"
+        ? "opacity 0.25s ease"
+        : "opacity 0.3s ease, transform 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.1)";
 
     return `
       :host {
         --primary: ${themeColor};
-        --widget-bg: ${widgetBg};
-        --header-bg: ${headerBg};
-        --header-text: ${headerText};
-        --ai-msg-bg: ${aiMsgBg};
-        --ai-msg-text: ${aiMsgText};
-        --user-msg-bg: ${userMsgBg};
-        --user-msg-text: ${userMsgText};
-        --input-bg: ${inputBg};
-        --input-text: ${inputText};
-        --placeholder-text: ${placeholderText};
-        --send-btn-bg: ${sendBtnBg};
-        --send-btn-icon: ${sendBtnIcon};
-        --launcher-bg: ${launcherBg};
-        --launcher-icon: ${launcherIcon};
-        --border-color: ${borderColor};
-        --status-color: ${statusColor};
+        --secondary: ${r.secondaryColor};
+        --widget-bg: ${r.widgetBg};
+        --header-bg: ${r.headerBg};
+        --header-text: ${r.headerText};
+        --ai-msg-bg: ${r.aiMsgBg};
+        --ai-msg-text: ${r.aiMsgText};
+        --user-msg-bg: ${r.userMsgBg};
+        --user-msg-text: ${r.userMsgText};
+        --input-bg: ${r.inputBg};
+        --input-text: ${r.inputText};
+        --placeholder-text: ${r.placeholderText};
+        --send-btn-bg: ${r.sendBtnBg};
+        --send-btn-icon: ${r.sendBtnIcon};
+        --launcher-bg: ${r.launcherBg};
+        --launcher-icon: ${r.launcherIcon};
+        --border-color: ${r.borderColor};
+        --status-color: ${r.statusColor};
         --bg-dark: #09090b;
         --bg-panel: #18181b;
         --border: #27272a;
         --text-main: #f4f4f5;
         --text-muted: #a1a1aa;
         all: initial;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        font-family: ${fontStack};
         position: fixed !important;
         bottom: 0 !important;
         left: 0 !important;
@@ -499,10 +658,10 @@
         position: fixed;
         z-index: 2147483647;
         pointer-events: none !important;
-        width: 56px;
-        height: 56px;
+        width: ${launcherPx}px;
+        height: ${launcherPx}px;
         bottom: 24px;
-        right: 24px;
+        ${isBottomLeft ? 'left: 24px; right: auto;' : 'right: 24px; left: auto;'}
       }
 
       .widget-wrapper.draggable-ready {
@@ -514,8 +673,8 @@
       .floating-button {
         width: 100%;
         height: 100%;
-        border-radius: 50%;
-        background-color: var(--launcher-bg);
+        border-radius: ${r.launcherRadius}%;
+        background: ${launcherBgStyle};
         color: var(--launcher-icon);
         display: flex;
         align-items: center;
@@ -526,35 +685,58 @@
         outline: none;
         transition: transform 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
         pointer-events: auto !important;
+        position: relative;
       }
       .floating-button:hover { transform: scale(1.08); }
       .floating-button svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; }
 
+      .launcher-tooltip {
+        position: absolute;
+        top: 50%;
+        transform: translateY(-50%);
+        ${isBottomLeft ? 'left: calc(100% + 12px); right: auto;' : 'right: calc(100% + 12px); left: auto;'}
+        background: var(--widget-bg);
+        color: var(--ai-msg-text);
+        border: 1px solid var(--border-color);
+        padding: 6px 12px;
+        border-radius: 9999px;
+        font-size: 12px;
+        font-weight: 500;
+        white-space: nowrap;
+        box-shadow: 0 6px 16px rgba(0,0,0,0.2);
+        pointer-events: auto !important;
+        cursor: pointer;
+      }
+
       /* Chat Panel */
       .chat-panel {
-        position: absolute;
-        bottom: calc(100% + 24px);
-        right: 0;
-        width: 380px;
-        height: 600px;
-        max-height: calc(100vh - 100px);
+        position: ${isFullScreen ? 'fixed' : isSidePanel ? 'fixed' : 'absolute'};
+        ${isFullScreen
+          ? 'top: 0; left: 0; right: 0; bottom: 0; width: 100vw; height: 100vh; max-height: 100vh; border-radius: 0;'
+          : isSidePanel
+            ? `top: 16px; bottom: 16px; ${isBottomLeft ? 'left: 16px; right: auto;' : 'right: 16px; left: auto;'} width: ${r.panelWidth}px; max-width: calc(100vw - 32px); height: calc(100vh - 32px); max-height: calc(100vh - 32px); border-radius: ${r.panelRadius}px;`
+            : `bottom: calc(100% + 18px); ${isBottomLeft ? 'left: 0; right: auto; transform-origin: bottom left;' : 'right: 0; left: auto; transform-origin: bottom right;'} width: ${r.panelWidth}px; max-width: calc(100vw - 32px); height: ${r.panelHeight}px; max-height: calc(100vh - 100px); border-radius: ${r.panelRadius}px;`
+        }
         background-color: var(--widget-bg);
-        border: 1px solid var(--border-color);
-        border-radius: 16px;
+        border: ${isFullScreen ? '0' : `${r.borderWidth}px solid var(--border-color)`};
         overflow: hidden;
         display: flex;
         flex-direction: column;
-        box-shadow: 0 20px 40px rgba(0,0,0,0.4);
+        box-shadow: ${shadowValue};
         opacity: 0;
-        transform: translateY(20px) scale(0.95);
+        transform: ${closedTransform};
         pointer-events: none !important;
-        transition: opacity 0.3s ease, transform 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.1);
-        transform-origin: bottom right;
+        transition: ${panelTransition};
+      }
+
+      .chat-panel.expanded:not(.is-fullscreen) {
+        width: min(540px, calc(100vw - 48px)) !important;
+        height: min(760px, calc(100vh - 96px)) !important;
       }
 
       .widget-wrapper.align-top .chat-panel {
         bottom: auto;
-        top: calc(100% + 24px);
+        top: calc(100% + 18px);
         transform-origin: top right;
       }
       .widget-wrapper.align-left .chat-panel {
@@ -564,7 +746,7 @@
       }
       .widget-wrapper.align-top.align-left .chat-panel {
         bottom: auto;
-        top: calc(100% + 24px);
+        top: calc(100% + 18px);
         right: auto;
         left: 0;
         transform-origin: top left;
@@ -576,41 +758,88 @@
         pointer-events: auto !important;
       }
 
+      @media (max-width: 1024px) and (min-width: 769px) {
+        .chat-panel:not(.is-fullscreen) {
+          width: min(${r.panelWidth}px, calc(100vw - 48px));
+          height: min(${r.panelHeight}px, calc(100vh - 96px));
+        }
+      }
+
       @media (max-width: 768px) {
+        ${r.mobileBehavior === 'compact' && !isFullScreen ? `
+        .chat-panel {
+          position: fixed !important;
+          bottom: 84px !important;
+          ${isBottomLeft ? 'left: 16px !important; right: auto !important;' : 'right: 16px !important; left: auto !important;'}
+          top: auto !important;
+          width: calc(100vw - 32px) !important;
+          max-width: ${r.panelWidth}px !important;
+          height: min(72vh, ${r.panelHeight}px) !important;
+          max-height: 75vh !important;
+          border-radius: ${r.panelRadius}px !important;
+        }
+        ` : `
         .chat-panel {
           position: fixed !important;
           top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important;
-          width: 100%; height: 100%; max-height: 100%;
-          border-radius: 0;
+          width: 100% !important; height: 100% !important; max-width: 100% !important; max-height: 100% !important;
+          border-radius: 0 !important;
           transform: translateY(100%);
         }
+        `}
         .chat-panel.open { transform: translateY(0) scale(1); }
       }
 
+      ${r.respectReducedMotion ? `
+      @media (prefers-reduced-motion: reduce) {
+        .chat-panel, .floating-button, .typing-dot, .send-btn, .fb-btn, .mic-btn, .message, .status-dot {
+          transition: none !important;
+          animation: none !important;
+        }
+      }
+      ` : ''}
+
       .header {
-        background-color: var(--header-bg);
-        padding: 16px;
+        background: ${headerBgStyle};
+        padding: 14px 16px;
         color: var(--header-text);
         display: flex;
         justify-content: space-between;
         align-items: center;
+        border-bottom: ${r.borderWidth}px solid var(--border-color);
       }
 
-      .header-info { display: flex; align-items: center; gap: 12px; }
+      .header-info { display: flex; align-items: center; gap: 12px; min-width: 0; }
+      .header-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
       .avatar { 
-        width: 32px; height: 32px; border-radius: 50%; 
+        width: 34px; height: 34px; border-radius: 50%; 
         background: rgba(255,255,255,0.2); 
         color: var(--header-text);
         display: flex; align-items: center; justify-content: center; font-weight: bold;
+        overflow: hidden; flex-shrink: 0;
       }
-      .title { font-weight: 600; font-size: 16px; margin: 0; line-height: 1.2; color: var(--header-text); }
-      .subtitle { font-size: 11px; opacity: 0.9; margin-top: 2px; color: var(--header-text); display: flex; align-items: center; gap: 4px; }
-      .status-dot { width: 7px; height: 7px; border-radius: 50%; background-color: var(--status-color); display: inline-block; }
+      .avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      .title { font-weight: 600; font-size: 15px; margin: 0; line-height: 1.2; color: var(--header-text); }
+      .subtitle { font-size: 11px; opacity: 0.9; margin-top: 2px; color: var(--header-text); display: flex; align-items: center; gap: 5px; }
+      .status-dot {
+        width: 7px; height: 7px; border-radius: 50%; background-color: var(--status-color); display: inline-block; flex-shrink: 0;
+        box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.25);
+        animation: statusPulse 2.4s ease-in-out infinite;
+      }
+      @keyframes statusPulse {
+        0%, 100% { box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.25); }
+        50% { box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.1); }
+      }
       
-      .close-btn { 
-        background: none; border: none; color: var(--header-text); cursor: pointer; padding: 4px; opacity: 0.8;
+      .close-btn, .expand-btn { 
+        background: none; border: none; color: var(--header-text); cursor: pointer; padding: 4px; opacity: 0.8; display: flex; align-items: center; justify-content: center; border-radius: 6px;
       }
-      .close-btn:hover { opacity: 1; }
+      .close-btn:hover, .expand-btn:hover { opacity: 1; background: rgba(255,255,255,0.12); }
+      .floating-close-fallback {
+        position: absolute; top: 10px; right: 10px; z-index: 5;
+        background: rgba(0,0,0,0.35); color: #fff; border: none; border-radius: 50%;
+        width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; cursor: pointer;
+      }
       
       .messages {
         flex: 1;
@@ -619,7 +848,7 @@
         background-color: var(--widget-bg);
         display: flex;
         flex-direction: column;
-        gap: 16px;
+        gap: ${msgGap};
       }
 
       * {
@@ -634,41 +863,55 @@
 
       .message {
         max-width: 85%;
-        font-size: 14px;
+        font-size: ${r.fontSize}px;
         line-height: 1.5;
-        padding: 12px 16px;
-        border-radius: 16px;
+        padding: ${msgPad};
+        border-radius: ${bubbleRadius}px;
         word-wrap: break-word;
+        animation: ${r.animationStyle === 'none' ? 'none' : 'msgIn 0.2s ease-out'};
+      }
+      @keyframes msgIn {
+        from { opacity: 0; transform: translateY(6px); }
+        to { opacity: 1; transform: translateY(0); }
       }
 
       .message.bot {
         align-self: flex-start;
         background-color: var(--ai-msg-bg);
         color: var(--ai-msg-text);
-        border: 1px solid var(--border-color);
+        border: ${r.bubbleStyle === 'bordered' ? Math.max(1, r.borderWidth) : r.borderWidth}px solid var(--border-color);
         border-bottom-left-radius: 4px;
       }
 
       .message.user {
-        align-self: flex-end;
-        background-color: var(--user-msg-bg);
+        align-self: ${r.messageAlignment === 'left' ? 'flex-start' : 'flex-end'};
+        background: ${userMsgBgStyle};
         color: var(--user-msg-text);
-        border-bottom-right-radius: 4px;
+        border: ${r.bubbleStyle === 'bordered' ? `1px solid ${r.secondaryColor}` : 'none'};
+        border-bottom-right-radius: ${r.messageAlignment === 'left' ? `${bubbleRadius}px` : '4px'};
+      }
+
+      .msg-timestamp {
+        display: block;
+        font-size: 10px;
+        opacity: 0.6;
+        margin-top: 4px;
       }
 
       .input-area {
-        padding: 14px 16px;
+        padding: 12px 16px;
         background-color: var(--widget-bg);
-        border-top: 1px solid var(--border-color);
+        border-top: ${r.borderWidth}px solid var(--border-color);
       }
 
       .input-wrapper {
         display: flex;
         background: var(--input-bg);
-        border: 1px solid var(--border-color);
-        border-radius: 9999px;
-        padding: 4px 6px 4px 16px;
+        border: ${r.borderWidth}px solid var(--border-color);
+        border-radius: ${inputRadius};
+        padding: 4px 6px 4px 14px;
         align-items: center;
+        gap: 6px;
         transition: border-color 0.2s ease, box-shadow 0.2s ease;
       }
 
@@ -679,24 +922,80 @@
 
       .input-wrapper input {
         flex: 1;
+        min-width: 0;
         background: none;
         border: none;
         color: var(--input-text);
         padding: 8px 0;
-        font-size: 14px;
+        font-family: ${fontStack};
+        font-size: ${r.fontSize}px;
         outline: none;
       }
       .input-wrapper input::placeholder {
         color: var(--placeholder-text);
-        opacity: 0.8;
+        opacity: 0.85;
       }
+
+      .mic-btn {
+        background: none;
+        border: none;
+        color: var(--placeholder-text);
+        width: 30px; height: 30px;
+        border-radius: 50%;
+        display: flex; align-items: center; justify-content: center;
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: color 0.15s ease, background-color 0.15s ease, opacity 0.15s ease;
+      }
+      .mic-btn:hover:not(:disabled) { color: var(--input-text); background: rgba(255,255,255,0.08); }
+      .mic-btn.listening {
+        color: #ef4444;
+        background: rgba(239, 68, 68, 0.15);
+        animation: micPulse 1.2s ease-in-out infinite;
+      }
+      @keyframes micPulse {
+        0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.4); }
+        50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
+      }
+      .mic-btn:disabled { opacity: 0.38; cursor: not-allowed; }
+      .mic-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; }
+
+      .voice-status-bar {
+        display: none;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 10px;
+        margin-bottom: 8px;
+        border-radius: 10px;
+        font-size: 11px;
+        background: var(--input-bg);
+        border: 1px solid var(--border-color);
+        color: var(--input-text);
+      }
+      .voice-status-bar.visible { display: flex; }
+      .voice-status-bar.error { border-color: rgba(239, 68, 68, 0.45); color: #f87171; }
+      .voice-status-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
+      .voice-dot { width: 7px; height: 7px; border-radius: 50%; background: #ef4444; flex-shrink: 0; animation: micPulse 1.2s infinite; }
+      .voice-status-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+      .voice-action-btn {
+        background: rgba(255,255,255,0.08);
+        color: inherit;
+        border: none;
+        border-radius: 6px;
+        padding: 2px 7px;
+        font-size: 10px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .voice-action-btn:hover { background: rgba(255,255,255,0.16); }
 
       .send-btn {
         background: var(--send-btn-bg);
         color: var(--send-btn-icon);
         border: none;
         width: 32px; height: 32px;
-        border-radius: 50%;
+        border-radius: ${sendBtnRadius};
         display: flex; align-items: center; justify-content: center;
         cursor: pointer;
         transition: transform 0.15s ease, opacity 0.15s ease;
@@ -705,6 +1004,14 @@
       .send-btn:hover:not(:disabled) { transform: scale(1.05); }
       .send-btn:disabled { opacity: 0.5; cursor: not-allowed; }
       .send-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.2; }
+
+      .powered-by {
+        text-align: center;
+        font-size: 10px;
+        color: var(--placeholder-text);
+        opacity: 0.7;
+        margin-top: 6px;
+      }
 
       .typing-indicator {
         display: none;
@@ -759,9 +1066,9 @@
         display: inline-flex;
         align-items: center;
         gap: 5px;
-        color: #93c5fd;
-        background: rgba(59, 130, 246, 0.14);
-        border: 1px solid rgba(59, 130, 246, 0.28);
+        color: ${r.themeMode === 'light' ? 'var(--primary)' : 'color-mix(in srgb, var(--primary) 40%, #ffffff)'};
+        background: ${r.themeMode === 'light' ? 'color-mix(in srgb, var(--primary) 10%, transparent)' : 'color-mix(in srgb, var(--primary) 18%, transparent)'};
+        border: 1px solid ${r.themeMode === 'light' ? 'color-mix(in srgb, var(--primary) 28%, transparent)' : 'color-mix(in srgb, var(--primary) 38%, transparent)'};
         border-radius: 6px;
         padding: 2px 7px;
         margin: 1px 2px;
@@ -775,10 +1082,18 @@
         transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
       }
       .nova-rich-link:hover {
-        background: rgba(59, 130, 246, 0.24);
-        border-color: rgba(147, 197, 253, 0.5);
-        color: #bfdbfe;
+        background: ${r.themeMode === 'light' ? 'color-mix(in srgb, var(--primary) 18%, transparent)' : 'color-mix(in srgb, var(--primary) 28%, transparent)'};
+        border-color: var(--primary);
         text-decoration: underline;
+      }
+      .message.user .nova-rich-link {
+        color: var(--user-msg-text);
+        background: rgba(255, 255, 255, 0.16);
+        border-color: rgba(255, 255, 255, 0.32);
+      }
+      .message.user .nova-rich-link:hover {
+        background: rgba(255, 255, 255, 0.24);
+        border-color: rgba(255, 255, 255, 0.55);
       }
       .nova-rich-link:focus-visible {
         outline: 2px solid var(--primary);
@@ -822,9 +1137,27 @@
     }
   }
 
+  function formatTimestamp(ts) {
+    try {
+      return new Date(ts || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function appendTimestamp(msgDiv, ts) {
+    const r = resolveAppearance();
+    if (!r.showTimestamps) return;
+    const timeEl = document.createElement('span');
+    timeEl.className = 'msg-timestamp';
+    timeEl.textContent = formatTimestamp(ts);
+    msgDiv.appendChild(timeEl);
+  }
+
   function renderMessages() {
     const messagesContainer = shadow.querySelector('#messages-container');
     if (!messagesContainer) return;
+    const r = resolveAppearance();
     
     messagesContainer.innerHTML = '';
     
@@ -832,6 +1165,7 @@
       const welcomeDiv = document.createElement('div');
       welcomeDiv.className = 'message bot';
       welcomeDiv.innerHTML = formatMessageText(config.welcomeMessage);
+      appendTimestamp(welcomeDiv, Date.now());
       messagesContainer.appendChild(welcomeDiv);
     }
     
@@ -839,13 +1173,16 @@
       const msgDiv = document.createElement('div');
       msgDiv.className = `message ${msg.role === 'assistant' ? 'bot' : 'user'}`;
       msgDiv.innerHTML = formatMessageText(msg.content);
+      appendTimestamp(msgDiv, msg.timestamp);
       messagesContainer.appendChild(msgDiv);
     });
     
     const typingIndicator = document.createElement('div');
     typingIndicator.className = 'typing-indicator';
     typingIndicator.id = 'typing-indicator';
-    typingIndicator.innerHTML = '<div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div>';
+    typingIndicator.innerHTML = r.showTypingIndicator
+      ? '<div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div>'
+      : '';
     messagesContainer.appendChild(typingIndicator);
     
     scrollToBottom();
@@ -1053,31 +1390,97 @@
   }
   window.__novaFormatMessageText = formatMessageText;
 
+  function renderAvatarHtml(r) {
+    if (!r.showAvatar) return '';
+    const botName = config.botName || "AI Assistant";
+    const initial = escapeHtmlText(botName.charAt(0).toUpperCase() || "A");
+    const avatarUrl = config.botAvatar && typeof config.botAvatar === "string" ? config.botAvatar.trim() : "";
+    if (avatarUrl && (/^https?:\/\//i.test(avatarUrl) || avatarUrl.startsWith("/") || /^data:image\//i.test(avatarUrl))) {
+      return `<div class="avatar"><img src="${escapeHtmlText(avatarUrl)}" alt="${escapeHtmlText(botName)}" onerror="this.style.display='none';this.parentNode.textContent='${initial}';" /></div>`;
+    }
+    return `<div class="avatar">${initial}</div>`;
+  }
+
+  function renderComposerHtml(r) {
+    if (config.isLocked) {
+      return `
+        <div style="text-align: center; color: var(--text-muted); font-size: 13px; font-weight: 500; padding: 4px 8px;">
+          🔒 Chat disabled: ${escapeHtmlText(config.lockedReason || "Subscription or Trial expired.")}
+        </div>
+      `;
+    }
+    const micHtml = r.showMicrophone ? `
+      <button type="button" class="mic-btn" id="mic-btn" ${r.microphoneEnabled ? '' : 'disabled aria-disabled="true"'} title="${r.microphoneEnabled ? 'Voice input' : 'Microphone disabled'}" aria-label="Voice input">
+        <svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+      </button>
+    ` : '';
+    return `
+      <div class="voice-status-bar" id="voice-status-bar" role="status" aria-live="polite">
+        <div class="voice-status-left">
+          <span class="voice-dot" id="voice-dot"></span>
+          <span id="voice-status-text">Listening… Speak now</span>
+        </div>
+        <div class="voice-status-actions">
+          <button type="button" class="voice-action-btn" id="voice-stop-btn">Stop</button>
+          <button type="button" class="voice-action-btn" id="voice-cancel-btn">Cancel</button>
+        </div>
+      </div>
+      <form id="chat-form" class="input-wrapper">
+        <input type="text" id="chat-input" placeholder="${escapeHtmlText(config.inputPlaceholder || "Ask a question...")}" autocomplete="off" aria-label="${escapeHtmlText(config.inputPlaceholder || "Type a message")}">
+        ${micHtml}
+        <button type="submit" class="send-btn" aria-label="Send message">
+           <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+        </button>
+      </form>
+      ${r.showPoweredBy ? `<div class="powered-by">Powered by NOVA AI</div>` : ''}
+    `;
+  }
+
   function render() {
     mountContainer();
     attachRouteObserver();
 
-    const isBottomLeft = config.position === "bottom-left";
+    const r = resolveAppearance();
     const hasCustomEl = !!(config.displayMode === 'custom' && config.customContainerId && document.getElementById(config.customContainerId));
     const isCustom = config.displayMode === 'custom' && hasCustomEl;
+    const isFullScreen = config.displayMode === 'full-screen';
+    const titleText = escapeHtmlText(r.headerTitle || config.botName || "AI Assistant");
+    const subtitleText = escapeHtmlText(r.headerSubtitle || config.onlineStatus || "Online");
+
+    const headerHtml = r.showHeader ? `
+      <div class="header">
+        <div class="header-info">
+          ${renderAvatarHtml(r)}
+          <div>
+            <div class="title">${titleText}</div>
+            ${r.showStatus ? `<div class="subtitle"><span class="status-dot"></span>${subtitleText}</div>` : (r.headerSubtitle ? `<div class="subtitle">${subtitleText}</div>` : '')}
+          </div>
+        </div>
+        ${!isCustom ? `
+        <div class="header-actions">
+          ${r.allowExpand && !isFullScreen ? `
+          <button type="button" class="expand-btn" aria-label="${isExpanded ? 'Minimize chat' : 'Expand chat'}" title="${isExpanded ? 'Minimize' : 'Expand'}">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${isExpanded ? '<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>' : '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>'}</svg>
+          </button>
+          ` : ''}
+          <button type="button" class="close-btn" aria-label="Close chat">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        ` : ''}
+      </div>
+    ` : (!isCustom ? `
+      <button type="button" class="close-btn floating-close-fallback" aria-label="Close chat">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    ` : '');
 
     shadow.innerHTML = `
       <style>${getBaseStyles()}</style>
       <div class="widget-wrapper" id="widget-wrapper">
         ${!isCustom ? `
-        <div class="chat-panel ${isOpen ? 'open' : ''}">
-          <div class="header">
-            <div class="header-info">
-              <div class="avatar">${(config.botName || "A").charAt(0)}</div>
-              <div>
-                <div class="title">${config.botName || "AI Assistant"}</div>
-                <div class="subtitle"><span class="status-dot"></span>${config.onlineStatus || "Online"}</div>
-              </div>
-            </div>
-            <button class="close-btn" aria-label="Close chat">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
-            </button>
-          </div>
+        <div class="chat-panel ${isOpen ? 'open' : ''} ${isExpanded ? 'expanded' : ''} ${isFullScreen ? 'is-fullscreen' : ''}">
+          ${headerHtml}
           <div class="messages" id="messages-container"></div>
           ${shouldRenderDebugPanel() ? `
           <div class="debug-panel" id="debug-panel" style="font-size: 11px; background: #000; color: #0f0; padding: 8px; border-top: 1px solid #27272a; max-height: 120px; overflow-y: auto; font-family: monospace;">
@@ -1087,35 +1490,17 @@
           </div>
           ` : ''}
           <div class="input-area">
-            ${config.isLocked ? `
-              <div style="text-align: center; color: var(--text-muted); font-size: 13px; font-weight: 500; padding: 4px 8px;">
-                🔒 Chat disabled: ${config.lockedReason || "Subscription or Trial expired."}
-              </div>
-            ` : `
-              <form id="chat-form" class="input-wrapper">
-                <input type="text" id="chat-input" placeholder="${config.inputPlaceholder || "Ask a question..."}" autocomplete="off" aria-label="${config.inputPlaceholder || "Type a message"}">
-                <button type="submit" class="send-btn" aria-label="Send message">
-                   <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-                </button>
-              </form>
-            `}
+            ${renderComposerHtml(r)}
           </div>
         </div>
+        ${r.launcherTooltip && !isOpen ? `<div class="launcher-tooltip" id="launcher-tooltip">${escapeHtmlText(r.launcherTooltip)}</div>` : ''}
         <button class="floating-button" aria-label="Open chat" style="${isOpen ? 'display:none;' : ''}">
           <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
         </button>
         ` : `
           <!-- Custom Container Mode is just the panel always open -->
           <div class="chat-panel open" style="position:relative; bottom:0; right:0; width:100%; height:100%; transform:none;">
-            <div class="header">
-              <div class="header-info">
-                <div class="avatar">${(config.botName || "A").charAt(0)}</div>
-                <div>
-                  <div class="title">${config.botName || "AI Assistant"}</div>
-                  <div class="subtitle"><span class="status-dot"></span>${config.onlineStatus || "Online"}</div>
-                </div>
-              </div>
-            </div>
+            ${headerHtml}
             <div class="messages" id="messages-container"></div>
             ${shouldRenderDebugPanel() ? `
             <div class="debug-panel" id="debug-panel" style="font-size: 11px; background: #000; color: #0f0; padding: 8px; border-top: 1px solid #27272a; max-height: 120px; overflow-y: auto; font-family: monospace;">
@@ -1125,18 +1510,7 @@
             </div>
             ` : ''}
              <div class="input-area">
-               ${config.isLocked ? `
-                 <div style="text-align: center; color: var(--text-muted); font-size: 13px; font-weight: 500; padding: 4px 8px;">
-                   🔒 Chat disabled: ${config.lockedReason || "Subscription or Trial expired."}
-                 </div>
-               ` : `
-                 <form id="chat-form" class="input-wrapper">
-                   <input type="text" id="chat-input" placeholder="${config.inputPlaceholder || "Ask a question..."}" autocomplete="off" aria-label="${config.inputPlaceholder || "Type a message"}">
-                   <button type="submit" class="send-btn" aria-label="Send message">
-                      <svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-                   </button>
-                 </form>
-               `}
+               ${renderComposerHtml(r)}
              </div>
           </div>
         `}
@@ -1148,8 +1522,12 @@
   }
 
   function bindEvents() {
+    const r = resolveAppearance();
     const fab = shadow.querySelector('.floating-button');
+    const tooltip = shadow.querySelector('#launcher-tooltip');
     const closeBtn = shadow.querySelector('.close-btn');
+    const expandBtn = shadow.querySelector('.expand-btn');
+    const micBtn = shadow.querySelector('#mic-btn');
     const panel = shadow.querySelector('.chat-panel');
     const form = shadow.querySelector('#chat-form');
     const input = shadow.querySelector('#chat-input');
@@ -1344,6 +1722,7 @@
           return;
         }
         isOpen = true;
+        if (autoOpenTimer) { clearTimeout(autoOpenTimer); autoOpenTimer = null; }
         
         // Ensure it has absolute coordinates before clamping
         if (!wrapper.classList.contains('draggable-ready')) {
@@ -1360,7 +1739,211 @@
         sessionStorage.setItem(storageKeyOpen, 'true');
         panel.classList.add('open');
         fab.style.display = 'none';
+        if (tooltip) tooltip.style.display = 'none';
         setTimeout(() => input && input.focus(), 300);
+      });
+    }
+
+    if (tooltip && fab) {
+      tooltip.addEventListener('click', () => fab.click());
+    }
+
+    if (expandBtn && panel) {
+      expandBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        isExpanded = !isExpanded;
+        panel.classList.toggle('expanded', isExpanded);
+        expandBtn.setAttribute('aria-label', isExpanded ? 'Minimize chat' : 'Expand chat');
+        expandBtn.title = isExpanded ? 'Minimize' : 'Expand';
+        expandBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${isExpanded ? '<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>' : '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>'}</svg>`;
+      });
+    }
+
+    if (micBtn && input && r.microphoneEnabled) {
+      const voiceStatusBar = shadow.querySelector('#voice-status-bar');
+      const voiceStatusText = shadow.querySelector('#voice-status-text');
+      const voiceDot = shadow.querySelector('#voice-dot');
+      const voiceStopBtn = shadow.querySelector('#voice-stop-btn');
+      const voiceCancelBtn = shadow.querySelector('#voice-cancel-btn');
+
+      let activeRecognition = null;
+      let isListening = false;
+      let isCancelling = false;
+      let preRecordingValue = '';
+      let finalizedTranscript = '';
+      let errorHideTimer = null;
+
+      const clearErrorTimer = () => {
+        if (errorHideTimer) {
+          clearTimeout(errorHideTimer);
+          errorHideTimer = null;
+        }
+      };
+
+      const showVoiceStatus = (message, isError) => {
+        if (!voiceStatusBar || !voiceStatusText) return;
+        clearErrorTimer();
+        voiceStatusText.textContent = message;
+        voiceStatusBar.classList.add('visible');
+        voiceStatusBar.classList.toggle('error', Boolean(isError));
+        if (voiceDot) voiceDot.style.display = isError ? 'none' : 'inline-block';
+        if (voiceStopBtn) voiceStopBtn.style.display = isError ? 'none' : 'inline-block';
+        if (voiceCancelBtn) voiceCancelBtn.textContent = isError ? 'Dismiss' : 'Cancel';
+        if (isError) {
+          errorHideTimer = setTimeout(() => {
+            voiceStatusBar.classList.remove('visible', 'error');
+          }, 4500);
+        }
+      };
+
+      const hideVoiceStatus = () => {
+        clearErrorTimer();
+        if (voiceStatusBar) {
+          voiceStatusBar.classList.remove('visible', 'error');
+        }
+      };
+
+      const stopRecognition = (cancel) => {
+        if (!activeRecognition && !isListening) {
+          hideVoiceStatus();
+          return;
+        }
+        isCancelling = Boolean(cancel);
+        if (isCancelling) {
+          input.value = preRecordingValue;
+        }
+        try {
+          if (activeRecognition) {
+            if (isCancelling && typeof activeRecognition.abort === 'function') {
+              activeRecognition.abort();
+            } else if (typeof activeRecognition.stop === 'function') {
+              activeRecognition.stop();
+            }
+          }
+        } catch (_) {}
+        isListening = false;
+        activeRecognition = null;
+        micBtn.classList.remove('listening');
+        micBtn.setAttribute('aria-pressed', 'false');
+        hideVoiceStatus();
+        input.focus();
+      };
+
+      if (voiceStopBtn) {
+        voiceStopBtn.addEventListener('click', () => stopRecognition(false));
+      }
+      if (voiceCancelBtn) {
+        voiceCancelBtn.addEventListener('click', () => stopRecognition(true));
+      }
+
+      if (closeBtn) {
+        closeBtn.addEventListener('click', () => {
+          if (isListening) stopRecognition(true);
+        });
+      }
+
+      micBtn.addEventListener('click', async () => {
+        if (isListening) {
+          stopRecognition(false);
+          return;
+        }
+
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRecognition) {
+          micBtn.title = "Voice input is not supported in this browser";
+          showVoiceStatus("Voice input is not supported in this browser.", true);
+          return;
+        }
+
+        if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+          try {
+            const perm = await navigator.permissions.query({ name: 'microphone' });
+            if (perm && perm.state === 'denied') {
+              showVoiceStatus("Microphone permission denied. Please enable it in browser settings.", true);
+              return;
+            }
+          } catch (_) {}
+        }
+
+        try {
+          const recognition = new SpeechRecognition();
+          activeRecognition = recognition;
+          isListening = true;
+          isCancelling = false;
+          preRecordingValue = input.value || '';
+          finalizedTranscript = '';
+
+          recognition.lang = document.documentElement.lang || navigator.language || 'en-US';
+          recognition.interimResults = true;
+          recognition.maxAlternatives = 1;
+
+          micBtn.classList.add('listening');
+          micBtn.setAttribute('aria-pressed', 'true');
+          showVoiceStatus("Listening… Speak now", false);
+
+          recognition.onresult = (event) => {
+            if (isCancelling) return;
+            let interim = '';
+            let finalPart = '';
+            for (let i = event.resultIndex || 0; i < (event.results?.length || 0); i++) {
+              const resItem = event.results[i];
+              const text = resItem?.[0]?.transcript || '';
+              if (resItem?.isFinal) {
+                finalPart += (finalPart ? ' ' : '') + text.trim();
+              } else {
+                interim += (interim ? ' ' : '') + text.trim();
+              }
+            }
+            if (finalPart) {
+              finalizedTranscript = (finalizedTranscript ? finalizedTranscript + ' ' : '') + finalPart;
+            }
+            const combined = [preRecordingValue.trim(), finalizedTranscript, interim].filter(Boolean).join(' ');
+            input.value = combined;
+          };
+
+          recognition.onerror = (event) => {
+            const errCode = event?.error || 'unknown';
+            isListening = false;
+            activeRecognition = null;
+            micBtn.classList.remove('listening');
+            micBtn.setAttribute('aria-pressed', 'false');
+
+            if (isCancelling || errCode === 'aborted') {
+              hideVoiceStatus();
+              return;
+            }
+            if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
+              showVoiceStatus("Microphone permission denied. Please allow access to use voice input.", true);
+            } else if (errCode === 'no-speech') {
+              showVoiceStatus("No speech detected. Please try again.", true);
+            } else if (errCode === 'audio-capture') {
+              showVoiceStatus("No microphone found on this device.", true);
+            } else if (errCode === 'network') {
+              showVoiceStatus("Network error during speech recognition. Check your connection.", true);
+            } else {
+              showVoiceStatus("Could not recognize speech. Please try again or type your message.", true);
+            }
+          };
+
+          recognition.onend = () => {
+            isListening = false;
+            activeRecognition = null;
+            micBtn.classList.remove('listening');
+            micBtn.setAttribute('aria-pressed', 'false');
+            if (!voiceStatusBar?.classList.contains('error')) {
+              hideVoiceStatus();
+            }
+            input.focus();
+          };
+
+          recognition.start();
+        } catch (_) {
+          isListening = false;
+          activeRecognition = null;
+          micBtn.classList.remove('listening');
+          micBtn.setAttribute('aria-pressed', 'false');
+          showVoiceStatus("Unable to start voice recognition.", true);
+        }
       });
     }
 
@@ -1380,6 +1963,7 @@
         sessionStorage.setItem(storageKeyOpen, 'false');
         panel.classList.remove('open');
         if (fab) fab.style.display = 'flex';
+        if (tooltip) tooltip.style.display = 'block';
       });
     }
 
@@ -1406,9 +1990,11 @@
         input.value = '';
         addMessage('user', text);
         
-        chatHistory.push({ role: 'user', content: text });
+        chatHistory.push({ role: 'user', content: text, timestamp: Date.now() });
         saveHistory(chatHistory);
-        typingIndicator.classList.add('visible');
+        if (r.showTypingIndicator) {
+          typingIndicator.classList.add('visible');
+        }
         messagesContainer.appendChild(typingIndicator); // Move to bottom
         scrollToBottom();
 
@@ -1639,11 +2225,13 @@
           } else if (botResponse && mySeq === activeRequestSeq) {
             if (botMsgDiv) {
               botMsgDiv.innerHTML = formatMessageText(botResponse, true);
+              appendTimestamp(botMsgDiv, Date.now());
             }
-            chatHistory.push({ role: 'assistant', content: botResponse });
+            chatHistory.push({ role: 'assistant', content: botResponse, timestamp: Date.now() });
             saveHistory(chatHistory);
             
-            // Append feedback buttons
+            // Append feedback buttons if enabled
+            if (r.showFeedback) {
             const fbDiv = document.createElement('div');
             fbDiv.className = 'feedback-actions';
             fbDiv.style.flexDirection = 'column';
@@ -1743,6 +2331,7 @@
                 inputArea.style.display = 'none';
               }, 1200);
             });
+            }
           }
         } catch (err) {
           typingIndicator.classList.remove('visible');
@@ -1783,6 +2372,7 @@
     const msgDiv = document.createElement('div');
     msgDiv.className = `message ${role}`;
     msgDiv.innerHTML = formatMessageText(text);
+    appendTimestamp(msgDiv, Date.now());
     
     messagesContainer.insertBefore(msgDiv, typingIndicator);
     scrollToBottom();

@@ -27,6 +27,7 @@ import { authorizeMembership } from "../../middlewares/authorizeMembership";
 import { entitlementGuard } from "../../security";
 import { isDemoProjectId, getDemoWidgetSettings } from "../../services/demo-project";
 import { activityBus, emitActivityEvent, ActivityItem } from "../../services/activity";
+import { validateWidgetSettingsUpdate } from "../../lib/widget-settings-validator";
 
 const router = Router({ mergeParams: true });
 
@@ -97,7 +98,20 @@ router.get("/settings", async (req: any, res: Response) => {
 
 router.put("/settings", async (req: any, res: Response): Promise<any> => {
   const { projectId } = req.params;
-  const updates = req.body;
+  if (isDemoProjectId(projectId)) {
+    return res.status(403).json({ error: "Demo project settings cannot be modified." });
+  }
+
+  const validation = validateWidgetSettingsUpdate(req.body);
+  if (!validation.success) {
+    const firstIssue = validation.error.issues[0];
+    return res.status(400).json({
+      error: firstIssue ? `${firstIssue.path.join(".") || "settings"}: ${firstIssue.message}` : "Invalid widget settings payload",
+      issues: validation.error.issues,
+    });
+  }
+
+  const updates = validation.data;
 
   try {
     const existing = await db.query.projectWidgetSettings.findFirst({
@@ -177,13 +191,17 @@ router.put("/settings", async (req: any, res: Response): Promise<any> => {
       const defaultSettings = {
         projectId,
         botName: safeUpdates.botName || "AI Assistant",
-        welcomeMessage: safeUpdates.welcomeMessage || "Hello ðŸ‘‹",
+        botAvatar: safeUpdates.botAvatar ?? null,
+        welcomeMessage: safeUpdates.welcomeMessage || "Hello 👋",
         themeColor: safeUpdates.themeColor || "#8B5CF6",
         position: safeUpdates.position || "bottom-right",
         displayMode: safeUpdates.displayMode || "floating",
         allowedDomains: safeUpdates.allowedDomains || [],
         customCss: safeUpdates.customCss,
         customContainerId: safeUpdates.customContainerId,
+        inputPlaceholder: safeUpdates.inputPlaceholder || "Ask a question...",
+        onlineStatus: safeUpdates.onlineStatus || "Online",
+        appearance: safeUpdates.appearance || { themeMode: "all" },
         humanHandoffLinks: safeUpdates.humanHandoffLinks || {},
         leadsEnabled: safeUpdates.leadsEnabled || false,
         isEnabled: safeUpdates.isEnabled ?? true,
