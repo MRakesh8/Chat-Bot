@@ -1,4 +1,13 @@
-import { describe, it, expect } from "vitest";
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+
+const expect = (actual: any) => ({
+  toBe: (expected: any) => assert.strictEqual(actual, expected),
+  not: {
+    toContain: (substr: string) =>
+      assert.ok(!String(actual).includes(substr), `Expected not to contain "${substr}"`),
+  },
+});
 import { normalizeDomain, isDomainAllowed, validateWidgetOrigin } from "../src/security/domain";
 
 describe("Universal Widget Final Security & Reliability Suite", () => {

@@ -5,7 +5,6 @@
 import { db, knowledgeCategories, knowledgeChunks, knowledgeSources, projects, knowledgeRetrievalCache } from "@workspace/db";
 import { supabaseAdmin } from "../lib/supabase";
 import { ai } from "@workspace/integrations-gemini-ai";
-import mammoth from "mammoth";
 import { and, eq, inArray, isNotNull, sql, or, ilike } from "drizzle-orm";
 import { logger } from "../lib/logger";
 import { extractYouTubeId, fetchYouTubeTranscriptText } from "../lib/youtube";
@@ -1253,6 +1252,8 @@ export async function extractSourceContent(params: { sourceType: string, sourceU
         await parser.destroy();
       }
     } else if (lowerFilename.endsWith(".docx")) {
+      const mammothModule = await import("mammoth");
+      const mammoth = mammothModule.default || mammothModule;
       const parsed = await mammoth.extractRawText({ buffer: fileBuffer });
       extractedText = parsed.value;
     } else if (lowerFilename.match(/\.(txt|md|js|ts|jsx|tsx|py|html|css|json|xml|sh|c|cpp|java|go|rs|php|sql|yaml|yml|toml|ini|conf|env|tsv|rtf)$/)) {

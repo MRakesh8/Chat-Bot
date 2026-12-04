@@ -1,4 +1,14 @@
-import { JSDOM } from "jsdom";
+import { createRequire } from "node:module";
+import type {} from "jsdom";
+
+let _cachedJSDOM: any = null;
+function getJSDOM(): any {
+  if (!_cachedJSDOM) {
+    const req = createRequire(import.meta.url);
+    _cachedJSDOM = req("jsdom").JSDOM;
+  }
+  return _cachedJSDOM;
+}
 
 export interface ExtractedWebsitePage {
   title: string;
@@ -199,6 +209,7 @@ export function extractReadableWebsiteContent(
     return { title: "", description: "", url: pageUrl, text: "", wordCount: 0, isEmpty: true };
   }
 
+  const JSDOM = getJSDOM();
   const dom = new JSDOM(html, { url: pageUrl || "https://example.com" });
   const doc = dom.window.document;
 
@@ -215,7 +226,7 @@ export function extractReadableWebsiteContent(
 
   // Extract JSON-LD FAQs / Products / Services before stripping scripts
   const structuredHighlights: string[] = [];
-  for (const script of Array.from(doc.querySelectorAll('script[type="application/ld+json"]'))) {
+  for (const script of Array.from(doc.querySelectorAll('script[type="application/ld+json"]')) as Element[]) {
     try {
       const data = JSON.parse(script.textContent || "{}");
       const items = Array.isArray(data) ? data : [data];
@@ -236,7 +247,7 @@ export function extractReadableWebsiteContent(
   }
 
   // Remove noise elements everywhere
-  doc.querySelectorAll(NOISE_SELECTORS).forEach((el) => el.remove());
+  doc.querySelectorAll(NOISE_SELECTORS).forEach((el: Element) => el.remove());
 
   // Choose main content container
   const mainCandidates = [

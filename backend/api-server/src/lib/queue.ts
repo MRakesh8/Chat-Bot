@@ -15,7 +15,6 @@ let analyticsWorker: Worker | null = null;
 
 if (redisConnection) {
   try {
-
     knowledgeQueue = new Queue("knowledge-processing", {
       connection: redisConnection,
       defaultJobOptions: {
@@ -30,8 +29,11 @@ if (redisConnection) {
     });
 
     logger.info("[QUEUE] BullMQ Queue initialized successfully.");
-    
-    analyticsQueue = new Queue("analytics-processing", { connection: redisConnection, defaultJobOptions: { attempts: 3, backoff: { type: "exponential", delay: 2000 } } });
+
+    analyticsQueue = new Queue("analytics-processing", {
+      connection: redisConnection,
+      defaultJobOptions: { attempts: 3, backoff: { type: "exponential", delay: 2000 } }
+    });
     discoveryQueue = new Queue("discovery-processing", {
       connection: redisConnection,
       defaultJobOptions: {
@@ -58,7 +60,7 @@ async function executeWithConcurrencyLimit(task: () => Promise<void>) {
     fallbackQueue.push(task);
     return;
   }
-  
+
   activeFallbacks++;
   try {
     await task();
@@ -119,9 +121,13 @@ export async function enqueueDiscoveryProcessing(projectId: string, url: string,
 
 // Worker Initialization Function
 export function startQueueWorker(): void {
-  if (redisConnection) startAnalyticsWorker();
   if (!redisConnection) {
     logger.warn("[QUEUE_WARN] Redis connection not active. Worker will not start.");
+    return;
+  }
+
+  startAnalyticsWorker();
+  if (knowledgeWorker || discoveryWorker) {
     return;
   }
 
@@ -134,7 +140,7 @@ export function startQueueWorker(): void {
     },
     {
       connection: redisConnection,
-      concurrency: 2, // Process up to 2 files concurrently
+      concurrency: 1, // Bounded concurrency for 512 MiB memory safety
     }
   );
 
@@ -158,7 +164,7 @@ export function startQueueWorker(): void {
     },
     {
       connection: redisConnection,
-      concurrency: 2,
+      concurrency: 1,
     }
   );
 
@@ -172,13 +178,25 @@ export function startQueueWorker(): void {
 }
 
 export async function shutdownQueueWorker(): Promise<void> {
-  if (knowledgeWorker) await knowledgeWorker.close();
-  if (discoveryWorker) await discoveryWorker.close();
+  if (knowledgeWorker) {
+    await knowledgeWorker.close();
+    knowledgeWorker = null;
+  }
+  if (discoveryWorker) {
+    await discoveryWorker.close();
+    discoveryWorker = null;
+  }
+  if (analyticsWorker) {
+    await analyticsWorker.close();
+    analyticsWorker = null;
+  }
+  if (knowledgeQueue) await knowledgeQueue.close();
+  if (discoveryQueue) await discoveryQueue.close();
+  if (analyticsQueue) await analyticsQueue.close();
   if (redisConnection) {
     redisConnection.disconnect();
   }
 }
-
 
 export async function enqueueApiLog(logData: any) {
   if (analyticsQueue) {
@@ -192,18 +210,18 @@ export async function enqueueApiLog(logData: any) {
 }
 
 export function startAnalyticsWorker() {
-  if (!redisConnection) return;
+  if (!redisConnection || analyticsWorker) return;
   analyticsWorker = new Worker("analytics-processing", async (job: Job) => {
-    const { db } = require("@workspace/db");
-    const { apiLogs } = require("@workspace/db/schema");
+    const { db } = await import("@workspace/db");
+    const { apiLogs } = await import("@workspace/db/schema");
     if (job.name === "api-log") {
       await db.insert(apiLogs).values(job.data);
     }
   }, {
     connection: redisConnection,
-    concurrency: 5
+    concurrency: 2
   });
-  
+
   analyticsWorker.on("failed", (job, err) => {
     logger.error({ err, jobId: job?.id }, "[ANALYTICS_WORKER_ERROR] Failed to process analytics");
   });

@@ -98,6 +98,7 @@ async function buildAll() {
       "playwright",
       "puppeteer",
       "puppeteer-core",
+      "jsdom",
       "electron",
     ],
     sourcemap: "linked",

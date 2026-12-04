@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node ../../scripts/dev-backend.mjs",
     "build": "node ./build.mjs",
-    "start": "node --enable-source-maps ./dist/index.mjs",
+    "start": "node ./dist/index.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "cleanup:knowledge": "tsx src/scripts/cleanup-knowledge.ts",
     "test:lead-analytics": "tsx src/scripts/test-lead-analytics.ts"
